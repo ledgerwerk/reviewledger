@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 
 import pytest
+from ledgercore import read_front_matter_document
 
 from reviewledger.baseline import (
     BASELINE_SECTIONS,
@@ -12,9 +12,12 @@ from reviewledger.baseline import (
     validate_baseline,
 )
 from reviewledger.cli import main
+from reviewledger.errors import ReviewLedgerStorageError
 from reviewledger.git import repository_head
 from reviewledger.project import initialize_project
 from reviewledger.storage import ArtifactStore
+
+from .conftest import git
 
 
 def test_baseline_template_has_required_sections_and_severities() -> None:
@@ -74,6 +77,8 @@ def test_baseline_storage_is_append_only_and_tracks_sources(git_repo: Path) -> N
     source = git_repo / "REVIEW_GUIDELINE.md"
     source_bytes = b"# Rules\r\nKeep this exact.\r\n"
     source.write_bytes(source_bytes)
+    git(git_repo, "add", "REVIEW_GUIDELINE.md")
+    git(git_repo, "commit", "-m", "add review guideline")
     head = repository_head(git_repo)
     body = baseline_template()
 
@@ -85,19 +90,20 @@ def test_baseline_storage_is_append_only_and_tracks_sources(git_repo: Path) -> N
         repository_head=head,
     )
     first_metadata = store.baseline(first_ref)
-    request_ref = str(first_metadata["request_ref"])
-    source_ref = str(first_metadata["source_refs"][0])
-    source_metadata = store.input_metadata(source_ref)
+    descriptor = first_metadata["source_descriptors"][0]
 
-    assert first_metadata["repository_head"] == head
-    assert store.input_content_path(request_ref).read_text(encoding="utf-8") == (
-        "Establish the baseline exactly."
+    assert first_metadata["source_revision"] == head
+    assert first_metadata["learning_request"] == "Establish the baseline exactly."
+    assert descriptor["kind"] == "git-blob"
+    assert descriptor["path"] == "REVIEW_GUIDELINE.md"
+    assert descriptor["blob"] == git(
+        git_repo, "rev-parse", f"{head}:REVIEW_GUIDELINE.md"
     )
-    assert store.input_content_path(source_ref).read_bytes() == source_bytes
-    assert source_metadata["source"] == "REVIEW_GUIDELINE.md"
-    assert source_metadata["sha256"] == hashlib.sha256(source_bytes).hexdigest()
+    assert not (paths.data_path / "inputs").exists()
     baseline_path = Path(store.baseline_bundle(first_ref)["path"])
-    assert baseline_path.read_text(encoding="utf-8") == body
+
+    _metadata, stored_body = read_front_matter_document(baseline_path)
+    assert stored_body == body
 
     second_ref = store.create_baseline(
         request="Add the accepted incident evidence.",
@@ -113,25 +119,14 @@ def test_baseline_storage_is_append_only_and_tracks_sources(git_repo: Path) -> N
     assert store.active_baseline_ref() == first_ref
     assert len(store.list_baselines()) == 2
 
-    first_metadata_bytes = (
-        paths.data_path / "baselines" / "baseline-0001" / "metadata.json"
-    ).read_bytes()
-    first_body_bytes = (
-        paths.data_path / "baselines" / "baseline-0001" / "baseline.md"
-    ).read_bytes()
-    old_records = json.loads(
-        (paths.data_path / "baselines" / "index.json").read_text(encoding="utf-8")
-    )["records"]
-    index = store.activate_baseline(second_ref)
+    first_document_bytes = baseline_path.read_bytes()
+    activation = store.activate_baseline(second_ref)
 
-    assert index["active_ref"] == second_ref
-    assert index["records"] == old_records
-    assert (
-        paths.data_path / "baselines" / "baseline-0001" / "metadata.json"
-    ).read_bytes() == first_metadata_bytes
-    assert (
-        paths.data_path / "baselines" / "baseline-0001" / "baseline.md"
-    ).read_bytes() == first_body_bytes
+    assert activation["active_ref"] == second_ref
+    assert baseline_path.read_bytes() == first_document_bytes
+    assert not (paths.data_path / "baselines" / "index.json").exists()
+    assert not (paths.data_path / "baselines" / "baseline-0001").exists()
+    assert (paths.data_path / "baselines" / "state.toml").is_file()
 
 
 def test_baseline_cli_create_revise_show_list_and_activate(
@@ -140,7 +135,13 @@ def test_baseline_cli_create_revise_show_list_and_activate(
     assert main(["init", "--repo", str(git_repo), "--json"]) == 0
     capsys.readouterr()
     source = git_repo / "REVIEW_GUIDELINE.md"
-    source.write_bytes(b"Project-specific policy.\n")
+    source.write_bytes(b"Baseline policy at target base.\n")
+    git(git_repo, "add", "REVIEW_GUIDELINE.md")
+    git(git_repo, "commit", "-m", "add baseline policy")
+    base_revision = git(git_repo, "rev-parse", "HEAD")
+    source.write_bytes(b"Policy changed by the target.\n")
+    git(git_repo, "add", "REVIEW_GUIDELINE.md")
+    git(git_repo, "commit", "-m", "change policy with target")
     body_path = tmp_path / "baseline.md"
     body_path.write_text(baseline_template(), encoding="utf-8")
 
@@ -153,6 +154,8 @@ def test_baseline_cli_create_revise_show_list_and_activate(
                 str(git_repo),
                 "--request",
                 "Learn this repository's review policy.",
+                "--source-revision",
+                base_revision,
                 "--source",
                 "REVIEW_GUIDELINE.md",
                 "--body-file",
@@ -165,8 +168,15 @@ def test_baseline_cli_create_revise_show_list_and_activate(
     first = json.loads(capsys.readouterr().out)
     first_ref = first["baseline_ref"]
     assert first["active"] is True
-    assert Path(first["path"]).read_text(encoding="utf-8") == baseline_template()
-    assert first["sources"][0].endswith("/REVIEW_GUIDELINE.md")
+    _metadata, stored_body = read_front_matter_document(Path(first["path"]))
+    assert stored_body == baseline_template()
+    assert first["source_revision"] == base_revision
+    assert first["sources"][0]["kind"] == "git-blob"
+    assert first["sources"][0]["path"] == "REVIEW_GUIDELINE.md"
+    assert first["sources"][0]["commit"] == base_revision
+    assert first["sources"][0]["blob"] == git(
+        git_repo, "rev-parse", f"{base_revision}:REVIEW_GUIDELINE.md"
+    )
 
     assert (
         main(
@@ -210,3 +220,24 @@ def test_baseline_cli_create_revise_show_list_and_activate(
     )
     activated = json.loads(capsys.readouterr().out)
     assert activated["active_ref"] == second_ref
+
+
+def test_baseline_rejects_sources_added_after_policy_revision(git_repo: Path) -> None:
+    paths = initialize_project(git_repo)
+    source_revision = repository_head(git_repo)
+    source = git_repo / "NEW_REVIEW_POLICY.md"
+    source.write_text("Policy introduced by the target.\n", encoding="utf-8")
+    git(git_repo, "add", "NEW_REVIEW_POLICY.md")
+    git(git_repo, "commit", "-m", "add target policy")
+    store = ArtifactStore(paths.data_path, cache_root=paths.cache_path)
+
+    with pytest.raises(
+        ReviewLedgerStorageError, match="unavailable at source revision"
+    ):
+        store.create_baseline(
+            request="Learn only pre-existing policy.",
+            source_files=[source],
+            body=baseline_template(),
+            repository_root=git_repo,
+            repository_head=source_revision,
+        )

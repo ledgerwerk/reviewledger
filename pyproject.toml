@@ -36,6 +36,7 @@ dev = [
   "ruff",
   "mypy",
 ]
+taskledger = ["taskledger"]
 
 [project.scripts]
 reviewledger = "reviewledger.cli:main"

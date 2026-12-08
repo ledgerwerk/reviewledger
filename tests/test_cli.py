@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+import reviewledger.cli as cli_module
 from reviewledger.cli import build_parser, main
+from reviewledger.models import GoalContract
 
 from .conftest import git, seed_active_baseline
 
@@ -76,7 +78,7 @@ def test_cli_revise_creates_second_document(
 ) -> None:
     assert main(["init", "--repo", str(git_repo), "--json"]) == 0
     capsys.readouterr()
-    seed_active_baseline(git_repo)
+    store = seed_active_baseline(git_repo)
     assert (
         main(
             [
@@ -87,6 +89,8 @@ def test_cli_revise_creates_second_document(
                 "--worktree",
                 "--request",
                 "Initial review.",
+                "--goal",
+                "Implement the pinned review goal.",
                 "--json",
             ]
         )
@@ -136,27 +140,47 @@ def test_cli_revise_creates_second_document(
         == 0
     )
     result = json.loads(capsys.readouterr().out)
+    assert (
+        store.context(result["context_ref"])["goal"]["goal"]
+        == "Implement the pinned review goal."
+    )
     assert result["version"] == 2
     assert result["handout_path"] == result["path"]
     assert result["baseline_ref"] == context_result["baseline_ref"]
     assert Path(result["path"]).name.endswith("v0002.md")
 
 
-def test_init_does_not_accept_storage_options() -> None:
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(["init", "--storage", "external"])
-
-
-def test_cli_init_creates_schema2_store_marker(git_repo: Path, capsys) -> None:
-    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
-    capsys.readouterr()
-
-    marker = json.loads(
-        (git_repo / ".ledger" / "reviewledger" / "data" / "store.json").read_text(
-            encoding="utf-8"
-        )
+def test_init_accepts_storage_options() -> None:
+    args = build_parser().parse_args(
+        [
+            "init",
+            "--data-storage",
+            "project",
+            "--external-root",
+            "../reviewledger-data",
+            "--local-storage-override",
+        ]
     )
-    assert marker == {"schema_version": 2, "tool": "reviewledger"}
+
+    assert args.data_storage == "project"
+    assert args.external_root == "../reviewledger-data"
+    assert args.local_storage_override is True
+
+
+def test_cli_init_defaults_to_external_storage(git_repo: Path, capsys) -> None:
+    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+
+    assert Path(result["data_path"]).is_dir()
+    assert Path(result["cache_path"]) != Path(result["data_path"])
+    assert (git_repo / ".ledger" / "reviewledger" / ".ledger-project.toml").is_file()
+    assert not (git_repo / ".ledger" / "reviewledger" / "data").exists()
+    assert (git_repo.parent / "ledger" / ".ledger-store.toml").is_file()
+
+    manifest = (git_repo / ".ledger" / "ledger.toml").read_text(encoding="utf-8")
+    assert 'storage = "external"' in manifest
+    assert 'root = "../ledger"' in manifest
+    assert 'storage = "cache"' in manifest
 
 
 def test_cli_revise_recaptures_targets_and_pins_review_baselines(
@@ -176,6 +200,8 @@ def test_cli_revise_recaptures_targets_and_pins_review_baselines(
                 "--repo",
                 str(git_repo),
                 "--worktree",
+                "--goal",
+                "Original Taskledger-free goal.",
                 "--request",
                 "Initial review context.",
                 "--json",
@@ -264,6 +290,7 @@ def test_cli_revise_recaptures_targets_and_pins_review_baselines(
     range_context = json.loads(capsys.readouterr().out)
     assert range_context["target"]["kind"] == "range"
     assert range_context["target"]["head"] == main_head
+    assert range_context["goal"]["goal"] == "Original Taskledger-free goal."
     assert range_context["context"]["based_on_review"] == f"{review_ref}@v1"
     assert range_context["baseline_ref"] == baseline1
 
@@ -290,6 +317,8 @@ def test_cli_revise_recaptures_targets_and_pins_review_baselines(
                 base_ref,
                 "--baseline",
                 baseline2,
+                "--goal",
+                "Updated goal after revised requirements.",
                 "--request",
                 "Re-review the feature branch with the override baseline.",
                 "--verdict",
@@ -323,6 +352,7 @@ def test_cli_revise_recaptures_targets_and_pins_review_baselines(
     assert branch_context["target"]["kind"] == "branch"
     assert branch_context["target"]["head"] == feature_head
     assert branch_context["context"]["based_on_review"] == f"{review_ref}@v2"
+    assert branch_context["goal"]["goal"] == "Updated goal after revised requirements."
     assert branch_context["baseline_ref"] == baseline2
 
     assert (
@@ -344,3 +374,121 @@ def test_cli_revise_recaptures_targets_and_pins_review_baselines(
     assert latest["metadata"]["baseline_ref"] == baseline2
     assert latest["metadata"]["supersedes"] == f"{review_ref}@v2"
     assert "## Verdict" not in latest["body"]
+
+
+def test_context_accepts_inline_goal_without_review_focus(
+    git_repo: Path, capsys
+) -> None:
+    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
+    capsys.readouterr()
+    seed_active_baseline(git_repo)
+
+    assert (
+        main(
+            [
+                "context",
+                "create",
+                "--repo",
+                str(git_repo),
+                "--revision",
+                "HEAD",
+                "--goal",
+                "Implement the accepted storage redesign.",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    context = json.loads(capsys.readouterr().out)
+
+    assert context["goal"]["source"] == "inline"
+    assert context["goal"]["goal"] == "Implement the accepted storage redesign."
+    assert context["review_focus"] == ""
+
+
+def test_cli_rejects_conflicting_goal_sources(git_repo: Path) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "context",
+                "create",
+                "--repo",
+                str(git_repo),
+                "--revision",
+                "HEAD",
+                "--goal",
+                "A goal.",
+                "--generic",
+            ]
+        )
+
+    assert exc_info.value.code == 2
+
+
+def test_context_task_options_resolve_and_persist_task_goal(
+    git_repo: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
+    capsys.readouterr()
+    seed_active_baseline(git_repo)
+    goal = GoalContract(
+        source="taskledger",
+        title="Accepted plan",
+        goal="Implement the accepted plan.",
+        criteria=(),
+        todos=(),
+        files=(),
+        test_commands=(),
+        expected_outputs=(),
+        task_ref="task-0001",
+        task_uuid="task-uuid-1",
+        task_status="implementing",
+        plan_id="plan-0002",
+        plan_version=2,
+        plan_hash="sha256:accepted-plan",
+    )
+    resolved: dict[str, object] = {}
+
+    def fake_resolve_task_goal(
+        _root: Path,
+        task_ref: str,
+        *,
+        plan_version: int | None = None,
+        use_latest_plan: bool = False,
+    ) -> GoalContract:
+        resolved.update(
+            task_ref=task_ref,
+            plan_version=plan_version,
+            use_latest_plan=use_latest_plan,
+        )
+        return goal
+
+    monkeypatch.setattr(cli_module, "resolve_task_goal", fake_resolve_task_goal)
+
+    assert (
+        main(
+            [
+                "context",
+                "create",
+                "--repo",
+                str(git_repo),
+                "--revision",
+                "HEAD",
+                "--task",
+                "active",
+                "--plan-version",
+                "2",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    context = json.loads(capsys.readouterr().out)
+
+    assert resolved == {
+        "task_ref": "active",
+        "plan_version": 2,
+        "use_latest_plan": False,
+    }
+    assert context["goal"]["source"] == "taskledger"
+    assert context["goal"]["plan_hash"] == "sha256:accepted-plan"

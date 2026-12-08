@@ -1,127 +1,137 @@
 # reviewledger
 
-`reviewledger` is a CLI and immutable evidence store for coding-agent reviews. It does not reason or call an LLM. The agent performs the review; reviewledger captures the request, references, target snapshot, learned baseline, and authored Markdown handout.
-
-The project stores its Ledgercore registration, configuration, and data under `.ledger`. It does not discover or migrate legacy `.reviewledger` directories.
+`reviewledger` captures immutable review inputs and stores append-only Markdown handouts. It does not reason, infer severity, or call an LLM. The agent performs the review and is responsible for findings and verdicts.
 
 ## Requirements and installation
 
-Requirements: Python 3.10+, Git, and `ledgercore>=0.6.1,<0.7`.
+Requirements: Python 3.10+, Git, and Ledgercore 0.6.x.
 
 ```bash
 python -m pip install -e ".[dev]"
 ```
 
-## Initialize and learn a baseline
+Taskledger integration is optional. Install the extra when task-based goal resolution is needed:
+
+```bash
+python -m pip install "reviewledger[taskledger]"
+```
+
+Taskledger is not a mandatory dependency. Without it, inline goals, goal files, and explicit generic reviews remain available.
+
+## Storage and initialization
 
 Initialize from the repository root:
 
 ```bash
-reviewledger init
+reviewledger init --repo . --json
 ```
 
-This registers reviewledger with Ledgercore schema 3 and project storage under `.ledger/reviewledger`. Initialization is safe to repeat. There are no storage-class options.
+By default, the source repository contains only Ledgercore registration and Reviewledger configuration:
 
-When establishing or relearning repository policy, generate and edit the template:
-
-```bash
-reviewledger baseline template --output /tmp/review-baseline.md --json
+```text
+source repository:
+.ledger/ledger.toml
+.ledger/ledger.local.toml                 # optional machine-local overrides
+.ledger/reviewledger/.ledger-project.toml
 ```
 
-The learning pass is performed by the agent. Read all user-supplied guidelines in full, inspect repository-local contributor rules and relevant CI, lint, and test configuration, and inspect local Git history or incidents when requested. Record hard correctness and security rules, expected validation, conventions with operational cost, preferences, and known pre-existing debt separately. Do not claim historical evidence that was not inspected.
+Durable Reviewledger data defaults to the external Ledgercore store at `../ledger/reviewledger/<project-uuid>/data`. Derived evidence uses a separate cache mount. Use `reviewledger path` to print the resolved data path.
 
-Validate the authored baseline, then store and activate it with exact request and source provenance:
+The `data` mount can be selected explicitly with `--data-storage external`, `--data-storage project`, or `--data-storage user-data`. The external root defaults to `../ledger` and can be changed with `--external-root`. `--local-storage-override` writes a machine-local mount override. Avoid project storage for routine review data unless deliberately requested.
+
+Committed diffs, status, statistics, commit lists, and tracked references are regenerated from pinned Git objects and cached. Reviewledger persists worktree snapshots and other content that cannot be reconstructed from Git. It does not copy reconstructable committed evidence into durable records or create dynamic review data in the source repository.
+
+## Baselines
+
+The agent authors policy. Start from the structural template:
 
 ```bash
-reviewledger baseline validate \
-  --body-file /tmp/review-baseline.md \
-  --json
+reviewledger baseline template --output /tmp/review-baseline.md
+reviewledger baseline validate --body-file /tmp/review-baseline.md --json
+```
 
+Read policy and contributor instructions in full, inspect relevant CI, lint and test configuration, and record compatibility guarantees and known debt explicitly. Do not invent historical evidence or assume migration compatibility for development-only data.
+
+Resolve the review target before learning a baseline. For committed targets, pass the target's resolved base SHA as `--source-revision` so tracked policy sources are read from pre-change content:
+
+```bash
 reviewledger baseline create \
   --repo . \
-  --request "Learn the review policy in the repository guidelines." \
+  --request "Learn the policy in the repository guidelines." \
   --source REVIEW_GUIDELINE.md \
   --source CONTRIBUTING.md \
+  --source-revision <target-base-sha> \
   --body-file /tmp/review-baseline.md \
   --activate \
   --json
 ```
 
-Use `baseline show --active`, `baseline list`, and `baseline show <ref>` to inspect records. `baseline revise <ref>` creates a new immutable version and can optionally activate it. Activation changes the index pointer, not prior records.
+Standalone baseline creation defaults to `HEAD`. If policy is intentionally learned from the target head, pass that revision explicitly and disclose the choice in the handout. User-supplied policy documents outside the target remain allowed and are stored as verified snapshots when Git cannot represent them.
 
-## Capture a review context
+Use `baseline show --active`, `baseline list`, and `baseline show <ref>` to inspect records. `baseline revise <ref>` creates a new immutable version. Activation changes the state pointer, not prior records.
 
-A context pins an active baseline by default. Pass `--baseline <ref>` to select one explicitly. Context creation fails if neither is available.
+## Goal-aware review contexts
 
-For commits developed directly on a branch, capture the whole range as one net diff:
+A context pins the target, baseline, goal, criteria, provenance, references, and evidence descriptors. A context requires an active baseline unless `--baseline <ref>` is supplied.
+
+Choose one goal source:
+
+- `--task active` or `--task <task-ref>` resolves a Taskledger task and defaults to its accepted plan.
+- `--plan-version <n>` or `--use-latest-plan` explicitly overrides the accepted-plan default. These options require `--task`.
+- `--goal "..."` or `--goal-file <path>` supplies a standalone goal.
+- `--generic` explicitly records that task compliance is not evaluated.
+
+Use `--request` only as optional review-focus text. It is not a substitute for the goal or accepted plan. Do not silently downgrade an unavailable Taskledger task or accepted plan to a generic review.
+
+Task-based example:
 
 ```bash
 reviewledger context create \
-  --range 'HEAD~4..HEAD' \
-  --request "Review these commits against the learned baseline." \
+  --repo . \
+  --range 'main...feature/queue-fix' \
+  --task active \
+  --request "Review the full branch for merge readiness." \
   --ref plan.md \
   --json
 ```
 
-Two-dot ranges compare the resolved left and right commits. Three-dot ranges use the merge base of the left and right commits. For a feature branch, state the base explicitly:
+Generic and inline-goal examples:
 
 ```bash
 reviewledger context create \
-  --branch feature/queue-fix \
-  --base main \
-  --request "Review this branch for merge readiness." \
-  --json
-```
+  --repo . --revision HEAD --generic --json
 
-A branch capture compares the merge base of `main` and the feature head to the feature head. A single revision can use its first parent or an explicit `--base`. Use `--worktree` for staged and unstaged tracked changes plus complete untracked file bytes:
-
-```bash
 reviewledger context create \
-  --worktree \
-  --request "Review the current changes." \
-  --ref plan.md \
+  --repo . --worktree \
+  --goal-file /tmp/change-goal.md \
+  --request "Focus on error recovery." \
   --json
 ```
 
-Targets are mutually exclusive. The context JSON includes the pinned baseline, target selector and resolved commits, and paths for the baseline, request, references, patch, status, diff stat, commit list, and untracked files. Read the baseline and all captured evidence before reviewing. The patch is the primary change input. The commit list is secondary hygiene and context evidence.
+Targets are mutually exclusive: `--revision`, `--range`, `--branch`, or `--worktree`. A two-dot range compares its resolved left and right commits. A three-dot range uses their merge base. Branch capture requires an explicit `--base`; do not guess a remote review base. A revision defaults to its first parent, and a worktree capture pins the current `HEAD` plus staged, unstaged, and untracked content.
 
-For committed targets, inspect surrounding source at the captured head, not an unrelated checkout. For example, use `git show <captured-head>:path/to/file.py` and, when needed, inspect the captured base too. For a worktree context, inspect the live worktree. Tool-owned `.ledger/reviewledger/**` artifacts and `.ledger/ledger.toml` are excluded from worktree capture.
+Inspect the context with `reviewledger context show <context-ref> --repo . --json`. The output contains normalized goal and target provenance, the default baseline source revision, references, and paths for derived patch, status, stat, and commit evidence. Read the pinned baseline, goal, and all relevant evidence. Use `git show <captured-head>:path/to/file.py` when the checkout differs from the target. For a worktree review, inspect the captured snapshot.
 
-## Review discipline and handout
+For every acceptance criterion, record an assessment and evidence. Verify Taskledger todo claims independently. A todo marked `done` is not proof of implementation. After goal verification, perform a separate general code review of the full net diff.
 
-Tests passing do not by themselves justify acceptance. Confirm behavior against the request, pinned baseline, target code, and relevant contracts. A finding requires a changed location and a concrete failure scenario. Separate confirmed defects from questions and risks. Do not report untouched pre-existing debt as a target defect, turn preferences into P1/P2 findings, or repeat formatter and linter noise without an additional concrete impact. Record which validation commands ran and which did not.
+## Review handouts
 
-Use this severity calibration:
-
-- **P0/P1:** blockers, such as data loss, security failures, normal-use functional defects, or material scope and compatibility errors.
-- **P2/P3:** non-blocking operational, maintainability, convention, or wording feedback. These do not block by themselves.
-
-Write one coherent Markdown handout. Include stable handout-local finding IDs such as `F001`, ordered by severity. Each finding should state location, relevant baseline rule, scenario, observed behavior, impact, required correction, and validation. Put uncertainty in questions or risks, not in confirmed findings. Do not add a competing `## Verdict` section. The verdict belongs in front matter; the body uses `## Decision`.
-
-```bash
-reviewledger review create \
-  --context rv:context-0001 \
-  --verdict request-changes \
-  --body-file /tmp/review-handout.md \
-  --json
-```
-
-The body is persisted as authored, with only final-newline normalization. JSON returns `handout_path` and the pinned `baseline_ref`. Return the verdict, highest-severity findings, and handout path to the user.
-
-Useful handout sections are:
+For goal-aware reviews, place goal verification before general findings and include:
 
 ```markdown
 ## Decision
 
 ## Target
 
+## Goal
+
+## Goal coverage
+
+## Tasklist verification
+
+## Independent general review
+
 ## Findings
-
-### Blocking / critical
-
-### Should fix
-
-### Nits
 
 ## Questions / missing evidence
 
@@ -132,14 +142,33 @@ Useful handout sections are:
 ## Residual risk
 ```
 
-State explicitly when a finding subsection has no findings.
+List each criterion with mandatory status, assessment, and evidence. For every Taskledger todo, distinguish its stored claim from the review assessment and cite evidence. State explicitly when no todo list applies. Keep independent general review distinct from goal compliance.
+
+For a generic review, `## Goal` must state:
+
+> No task/goal contract was supplied. This is a generic code-quality/correctness review; requirement fulfillment was not evaluated.
+
+For each finding, include a stable handout-local ID, severity, changed location, concrete scenario, impact, required correction, and validation. Separate blocking findings, should-fix findings, and nits. State when a subsection is empty. Put uncertainty in questions or residual risk. Use `## Decision` in the Markdown body; the verdict is stored in front matter.
+
+Persist an authored handout:
+
+```bash
+reviewledger review create \
+  --repo . \
+  --context <context-ref> \
+  --verdict <accept|request-changes|blocked|needs-review> \
+  --body-file /tmp/review-handout.md \
+  --json
+```
+
+The body is persisted as authored, with final-newline normalization. JSON returns the review reference, version, pinned baseline, and `handout_path`. Review data and handouts are external by default. Report the verdict, task coverage, highest-severity findings, and handout path.
 
 ## Corrections and re-review
 
-Review revisions are append-only. By default, `review revise` reuses the baseline pinned by the prior review, even if the active baseline has since changed. Pass `--baseline <ref>` to override it. When code has changed, recapture the complete final net diff against the original intended base, unless the user specifically requests a fix-only review.
+Review revisions are append-only. Re-review the complete final net diff against the intended original base unless the user requests a narrower scope. By default, `review revise` reuses the baseline and goal plan pinned by the prior review, even if the active baseline or Taskledger plan changed. Override them only when explicitly requested and disclose the override in the handout.
 
 ```bash
-reviewledger review revise rv:review-0001 \
+reviewledger review revise <review-ref> \
   --range 'main...feature/queue-fix' \
   --request "Re-review the complete branch after the corrections." \
   --verdict accept \
@@ -147,58 +176,20 @@ reviewledger review revise rv:review-0001 \
   --json
 ```
 
-For branch recapture, use `--branch <branch> --base <base>`. A new context records `based_on_review`, and each new handout version preserves its prior version. An explicit baseline override is available:
-
-```bash
-reviewledger review revise rv:review-0001 \
-  --branch feature/queue-fix \
-  --base main \
-  --baseline rv:baseline-0002 \
-  --request "Re-review against the updated policy." \
-  --verdict request-changes \
-  --body-file /tmp/review-v3.md \
-  --json
-```
+For branch recapture, include `--branch <branch> --base <base>`. A new context records which review it follows. Never overwrite an earlier handout.
 
 ## Inspect records
 
 ```bash
 reviewledger baseline list --json
 reviewledger baseline show --active --json
-reviewledger context show rv:context-0001 --json
-reviewledger review show rv:review-0001 --version 1 --json
+reviewledger context show <context-ref> --json
+reviewledger review show <review-ref> --version 1 --json
 reviewledger review list --json
 reviewledger path
 ```
 
-## Storage layout
-
-```text
-.ledger/reviewledger/data/
-├── store.json
-├── baselines/
-│   ├── index.json
-│   └── baseline-0001/
-│       ├── metadata.json
-│       └── baseline.md
-├── changes/change-0001/
-│   ├── metadata.json
-│   ├── patch.diff
-│   ├── status.txt
-│   ├── stat.txt
-│   ├── commits.txt
-│   └── untracked/
-├── inputs/input-0001/
-├── contexts/context-0001/context.json
-└── reviews/review-0001/
-    ├── index.json
-    ├── review-0001-v0001.md
-    └── review-0001-v0002.md
-```
-
-Baseline, change, context, input, and review-version records are immutable. Indexes allocate IDs and point to active or latest records. Documents remain ordinary Markdown, JSON, TOML, and Git patch files.
-
-## Development
+## Development and limits
 
 ```bash
 pytest
@@ -207,6 +198,4 @@ mypy reviewledger
 python -m build
 ```
 
-## Limits
-
-The package does not embed an LLM, perform autonomous review reasoning or fixes, call GitHub/GitLab APIs, post PR comments, fetch remote branches, or migrate legacy storage. Findings are Markdown in this iteration. Worktree capture requires an existing `HEAD` commit.
+Reviewledger does not embed an LLM, perform autonomous review reasoning or fixes, call GitHub/GitLab APIs, post PR comments, fetch remote branches, or migrate development-only pre-release storage. Findings are Markdown. Worktree capture requires an existing `HEAD` commit.

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from ledgercore import AtomicWriteError, atomic_write_text
+from ledgercore import AtomicWriteError, StorageKind, atomic_write_text
 
 from reviewledger import __version__
 from reviewledger.baseline import baseline_template, validate_baseline
@@ -21,16 +21,26 @@ from reviewledger.git import (
     capture_worktree,
     repository_head,
 )
-from reviewledger.models import Verdict
-from reviewledger.project import initialize_project, load_project_paths
+from reviewledger.goals import deserialize_goal_contract, resolve_goal_contract
+from reviewledger.models import GitTarget, GoalContract, Verdict
+from reviewledger.project import (
+    DEFAULT_DATA_STORAGE,
+    DEFAULT_EXTERNAL_ROOT,
+    initialize_project,
+    load_project_paths,
+)
 from reviewledger.storage import ArtifactStore
+from reviewledger.taskledger_adapter import resolve_task_goal
 
 VERDICTS = ("accept", "request-changes", "blocked", "needs-review")
 
 
 def _store(repo: Path) -> tuple[ArtifactStore, Path]:
     paths = load_project_paths(repo)
-    return ArtifactStore(paths.data_path), paths.project_root
+    return (
+        ArtifactStore(paths.data_path, cache_root=paths.cache_path),
+        paths.project_root,
+    )
 
 
 def _request_text(args: argparse.Namespace) -> str:
@@ -43,7 +53,7 @@ def _request_text(args: argparse.Namespace) -> str:
             raise ReviewLedgerError(
                 f"unable to read request file {args.request_file}: {exc}"
             ) from exc
-    raise ReviewLedgerError("a request or request file is required")
+    return ""
 
 
 def _body_text(args: argparse.Namespace) -> str:
@@ -86,6 +96,7 @@ def _context_create(args: argparse.Namespace) -> int:
     repo = Path(args.repo)
     store, root = _store(repo)
     request = _request_text(args)
+    goal = _goal_contract_from_args(args, root)
     refs = _reference_paths(args.ref, root)
     if args.range is not None and args.base is not None:
         raise ReviewLedgerError("--base cannot be used with --range")
@@ -104,6 +115,7 @@ def _context_create(args: argparse.Namespace) -> int:
     context_ref = store.create_context_from_capture(
         capture=capture,
         request=request,
+        goal=goal,
         reference_files=refs,
         baseline_ref=args.baseline,
     )
@@ -114,7 +126,7 @@ def _context_create(args: argparse.Namespace) -> int:
         human=(
             f"Created {context_ref}\n"
             f"Patch: {bundle['paths']['patch']}\n"
-            f"Request: {bundle['paths']['request']}"
+            f"Review focus: {bundle['review_focus']}"
         ),
     )
     return 0
@@ -162,6 +174,21 @@ def _review_revise(args: argparse.Namespace) -> int:
     previous_context_ref, previous_version = store.latest_review_context(args.review)
     previous_context = store.context(previous_context_ref)
     request = _request_text(args)
+    goal_override = (
+        args.goal is not None
+        or args.goal_file is not None
+        or args.task is not None
+        or args.generic
+        or args.plan_version is not None
+        or args.use_latest_plan
+    )
+    goal = (
+        _goal_contract_from_args(args, root)
+        if goal_override
+        else deserialize_goal_contract(
+            cast(dict[str, object], previous_context["goal"])
+        )
+    )
     refs = _reference_paths(args.ref, root)
     based_on = f"{args.review}@v{previous_version}"
     baseline_ref = args.baseline
@@ -178,6 +205,7 @@ def _review_revise(args: argparse.Namespace) -> int:
         context_ref = store.create_context_from_capture(
             capture=capture,
             request=request,
+            goal=goal,
             reference_files=refs,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
@@ -187,6 +215,7 @@ def _review_revise(args: argparse.Namespace) -> int:
         context_ref = store.create_context_from_capture(
             capture=capture,
             request=request,
+            goal=goal,
             reference_files=refs,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
@@ -196,6 +225,7 @@ def _review_revise(args: argparse.Namespace) -> int:
         context_ref = store.create_context_from_capture(
             capture=capture,
             request=request,
+            goal=goal,
             reference_files=refs,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
@@ -205,16 +235,22 @@ def _review_revise(args: argparse.Namespace) -> int:
         context_ref = store.create_context_from_capture(
             capture=capture,
             request=request,
+            goal=goal,
             reference_files=refs,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
     else:
+        target = GitTarget(**cast(dict[str, Any], previous_context["target"]))
         context_ref = store.create_context(
-            change_ref=str(previous_context["change_ref"]),
+            target=target,
             request=request,
+            goal=goal,
             reference_files=refs,
             repository_root=root,
+            worktree_snapshot_ref=cast(
+                str | None, previous_context.get("worktree_snapshot_ref")
+            ),
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
@@ -342,18 +378,20 @@ def _baseline_record(args: argparse.Namespace, *, supersedes: str | None = None)
     if errors:
         raise ReviewLedgerError("invalid baseline body: " + "; ".join(errors))
 
+    source_revision = args.source_revision or repository_head(root)
     baseline_ref = store.create_baseline(
         request=args.request,
         source_files=sources,
         body=body,
         repository_root=root,
-        repository_head=repository_head(root),
+        repository_head=source_revision,
         supersedes=supersedes,
         activate=args.activate,
     )
     bundle = store.baseline_bundle(baseline_ref)
     result = {
         "baseline_ref": baseline_ref,
+        "source_revision": bundle["metadata"]["source_revision"],
         "active": store.active_baseline_ref() == baseline_ref,
         "path": bundle["path"],
         "metadata_path": bundle["metadata_path"],
@@ -424,6 +462,9 @@ def _init(args: argparse.Namespace) -> int:
     paths = initialize_project(
         Path(args.repo),
         project_name=args.project_name,
+        data_storage=cast(StorageKind, args.data_storage),
+        external_root=args.external_root,
+        local_storage_override=args.local_storage_override,
     )
     ArtifactStore(paths.data_path)
     data = {
@@ -433,6 +474,7 @@ def _init(args: argparse.Namespace) -> int:
         "config_path": str(paths.config_path),
         "config_root": str(paths.config_root),
         "data_path": str(paths.data_path),
+        "cache_path": str(paths.cache_path),
     }
     _emit(
         data,
@@ -445,7 +487,7 @@ def _init(args: argparse.Namespace) -> int:
 def _path(args: argparse.Namespace) -> int:
     paths = load_project_paths(Path(args.repo))
     _emit(
-        {"data_path": str(paths.data_path)},
+        {"data_path": str(paths.data_path), "cache_path": str(paths.cache_path)},
         json_output=args.json,
         human=str(paths.data_path),
     )
@@ -464,14 +506,54 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_request(parser: argparse.ArgumentParser) -> None:
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--request", help="exact review request text")
-    group.add_argument("--request-file", help="file containing the review request")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--request", help="optional review-focus text")
+    group.add_argument("--request-file", help="file containing optional review focus")
     parser.add_argument(
         "--ref",
         action="append",
         default=[],
-        help="reference file to ingest; repeat for multiple files",
+        help="reference file; repeat for multiple files",
+    )
+
+
+def _add_goal_source(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--goal", help="inline change goal")
+    group.add_argument("--goal-file", help="file containing the change goal")
+    group.add_argument("--task", help="Taskledger task reference or active")
+    group.add_argument(
+        "--generic",
+        action="store_true",
+        help="perform a generic code review without task-compliance evaluation",
+    )
+    plan_group = parser.add_mutually_exclusive_group()
+    plan_group.add_argument(
+        "--plan-version", type=int, help="explicit Taskledger plan version"
+    )
+    plan_group.add_argument(
+        "--use-latest-plan",
+        action="store_true",
+        help="explicitly use the latest Taskledger plan instead of the accepted plan",
+    )
+
+
+def _goal_contract_from_args(
+    args: argparse.Namespace, repository_root: Path
+) -> GoalContract:
+    if args.task is not None:
+        return resolve_task_goal(
+            repository_root,
+            args.task,
+            plan_version=args.plan_version,
+            use_latest_plan=args.use_latest_plan,
+        )
+    if args.plan_version is not None or args.use_latest_plan:
+        raise ReviewLedgerError("--plan-version and --use-latest-plan require --task")
+    return resolve_goal_contract(
+        inline=args.goal,
+        goal_file=args.goal_file,
+        generic=args.generic,
     )
 
 
@@ -485,6 +567,10 @@ def _add_body(parser: argparse.ArgumentParser) -> None:
 
 def _add_baseline_record_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--request", required=True, help="baseline learning request")
+    parser.add_argument(
+        "--source-revision",
+        help="Git revision used to read tracked baseline sources (defaults to HEAD)",
+    )
     parser.add_argument(
         "--source", action="append", default=[], help="source file; repeat as needed"
     )
@@ -505,6 +591,13 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser = sub.add_parser("init", help="register and initialize reviewledger")
     _add_common(init_parser)
     init_parser.add_argument("--project-name")
+    init_parser.add_argument(
+        "--data-storage",
+        choices=("external", "user-data", "project"),
+        default=DEFAULT_DATA_STORAGE,
+    )
+    init_parser.add_argument("--external-root", default=DEFAULT_EXTERNAL_ROOT)
+    init_parser.add_argument("--local-storage-override", action="store_true")
     init_parser.set_defaults(handler=_init)
 
     baseline_parser = sub.add_parser(
@@ -579,6 +672,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--worktree", action="store_true", help="review local file changes"
     )
     _add_request(context_create)
+    _add_goal_source(context_create)
     context_create.set_defaults(handler=_context_create)
 
     context_show = context_sub.add_parser("show", help="show a captured context")
@@ -612,6 +706,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     review_revise.add_argument("--baseline", help="override the prior context baseline")
     _add_request(review_revise)
+    _add_goal_source(review_revise)
     _add_body(review_revise)
     review_revise.set_defaults(handler=_review_revise)
 

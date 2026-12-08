@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from reviewledger.errors import ReviewLedgerGitError
-from reviewledger.models import CapturedFile, ChangeCapture
+from reviewledger.models import CapturedFile, ChangeCapture, GitTarget
 
 
 def _git(
@@ -343,3 +343,101 @@ def capture_worktree(
         head_ref="HEAD",
         captured_head=head,
     )
+
+
+def render_target_evidence(repository: Path, target: GitTarget) -> dict[str, str]:
+    """Regenerate committed-target evidence from its pinned Git object IDs."""
+    root = find_repository_root(repository)
+    if target.base is not None:
+        patch, status, stat, commits = _committed_artifacts(
+            root, target.base, target.head
+        )
+        return {
+            "patch": patch,
+            "status": status,
+            "stat": stat,
+            "commits": commits,
+        }
+
+    patch = _git(
+        root,
+        [
+            "show",
+            "--format=",
+            "--binary",
+            "--find-renames",
+            "--find-copies",
+            target.head,
+        ],
+    )
+    status = _git(
+        root,
+        [
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "--find-renames",
+            target.head,
+        ],
+    )
+    stat = _git(
+        root, ["diff-tree", "--root", "--stat", "--no-commit-id", "-r", target.head]
+    )
+    commits = _git(
+        root,
+        [
+            "log",
+            "--reverse",
+            "--format=%H%x09%P%x09%an%x09%aI%x09%s",
+            target.head,
+        ],
+    )
+    return {"patch": patch, "status": status, "stat": stat, "commits": commits}
+
+
+def git_blob_descriptor(
+    path: Path, revision: str, *, repository: Path
+) -> dict[str, str] | None:
+    """Return an immutable Git-blob reference when path exists at revision."""
+    root = find_repository_root(repository)
+    resolved = path.resolve()
+    try:
+        relative = resolved.relative_to(root).as_posix()
+    except ValueError:
+        return None
+    if not relative or relative.startswith("../"):
+        return None
+    try:
+        blob = _git(root, ["rev-parse", "--verify", f"{revision}:{relative}"]).strip()
+        object_type = _git(root, ["cat-file", "-t", blob]).strip()
+    except ReviewLedgerGitError:
+        return None
+    if object_type != "blob":
+        return None
+    return {"kind": "git-blob", "path": relative, "commit": revision, "blob": blob}
+
+
+def read_git_blob(descriptor: dict[str, str], *, repository: Path) -> bytes:
+    """Read exact bytes from the immutable blob named by a descriptor."""
+    if descriptor.get("kind") != "git-blob":
+        raise ReviewLedgerGitError("reference descriptor is not a Git blob")
+    blob = descriptor.get("blob")
+    if not blob:
+        raise ReviewLedgerGitError("Git blob descriptor has no blob object ID")
+    root = find_repository_root(repository)
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "blob", blob],
+            check=False,
+            capture_output=True,
+        )
+    except OSError as exc:
+        raise ReviewLedgerGitError(f"unable to execute git: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ReviewLedgerGitError(
+            f"unable to read Git blob {blob}: {detail or 'git failed'}"
+        )
+    return result.stdout

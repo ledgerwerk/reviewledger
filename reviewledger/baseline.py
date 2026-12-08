@@ -10,6 +10,7 @@ BASELINE_SECTIONS = (
     "## Severity calibration",
     "## Finding bar",
     "## Repository and scope rules",
+    "## Compatibility policy",
     "## Project-specific review rules",
     "## Validation expectations",
     "## Known pre-existing debt",
@@ -57,6 +58,15 @@ section.
 
 Document repository boundaries, code ownership, coupled repositories, branch
 and review scope, and forbidden paths.
+
+## Compatibility policy
+
+State which compatibility guarantees apply to this repository and target. Do not
+assume compatibility with development-only formats or unpublished local data unless
+a release policy or goal requires it. Record when migration work is out of scope.
+For Reviewledger's unpublished development store, a clean reset is acceptable;
+do not require migration.
+
 
 ## Project-specific review rules
 

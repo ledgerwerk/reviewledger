@@ -1,4 +1,4 @@
-"""Persistent records for inputs, changes, contexts, and review versions."""
+"""Persistent Reviewledger contexts, snapshots, baselines, and review versions."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import os
 import tempfile
 from collections.abc import Iterable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,7 +23,9 @@ from ledgercore import (
 
 from reviewledger.baseline import validate_baseline
 from reviewledger.errors import ReviewLedgerStorageError
-from reviewledger.models import ChangeCapture, Verdict
+from reviewledger.git import git_blob_descriptor, read_git_blob, render_target_evidence
+from reviewledger.goals import no_goal_contract, serialize_goal_contract
+from reviewledger.models import ChangeCapture, GitTarget, GoalContract, Verdict
 
 LEDGER_CODE = "rv"
 
@@ -91,45 +94,28 @@ def _read_json(path: Path) -> dict[str, Any]:
 class ArtifactStore:
     """File-backed reviewledger data store rooted at one resolved mount."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, cache_root: Path | None = None) -> None:
         self.root = root.resolve()
-        self._initialize_store_marker()
-        self.inputs = self.root / "inputs"
-        self.changes = self.root / "changes"
-        self.contexts = self.root / "contexts"
-        self.reviews = self.root / "reviews"
-        self.baselines = self.root / "baselines"
-
-    def _initialize_store_marker(self) -> None:
+        self.cache_root = (
+            cache_root.resolve()
+            if cache_root is not None
+            else Path(tempfile.gettempdir())
+            / "reviewledger-cache"
+            / _sha256(str(self.root).encode("utf-8"))
+        )
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise ReviewLedgerStorageError(
                 f"unable to create reviewledger data directory {self.root}: {exc}"
             ) from exc
-        store_path = self.root / "store.json"
-        if store_path.is_file():
-            marker = _read_json(store_path)
-            if (
-                marker.get("schema_version") != 2
-                or marker.get("tool") != "reviewledger"
-            ):
-                raise ReviewLedgerStorageError(
-                    f"unsupported reviewledger store marker {store_path}; "
-                    "expected schema_version=2 and tool='reviewledger'"
-                )
-            return
-        existing = [
-            entry
-            for entry in self.root.iterdir()
-            if entry.name != ".ledger-project.toml"
-        ]
-        if existing:
-            raise ReviewLedgerStorageError(
-                f"reviewledger data at {self.root} has no schema-2 store marker; "
-                "no migration is available, so recreate this development store"
-            )
-        write_json(store_path, {"schema_version": 2, "tool": "reviewledger"})
+
+        self.references = self.root / "references"
+
+        self.contexts = self.root / "contexts"
+        self.reviews = self.root / "reviews"
+        self.baselines = self.root / "baselines"
+        self.snapshots = self.root / "snapshots"
 
     def _record_dir(self, area: Path, value: str, kind: str) -> Path:
         local_id = _local_id(value, kind)
@@ -138,72 +124,41 @@ class ArtifactStore:
             raise ReviewLedgerStorageError(f"unknown {kind} record: {value}")
         return path
 
-    def ingest_bytes(
-        self,
-        *,
-        role: str,
-        content: bytes,
-        source: str | None = None,
-        filename: str | None = None,
-    ) -> str:
-        local_id, directory = _claim_directory(self.inputs, "input")
-        safe_name = Path(filename or "content.bin").name or "content.bin"
-        content_path = directory / safe_name
-        _atomic_write_bytes(content_path, content)
-        metadata = {
-            "schema_version": 1,
-            "id": local_id,
-            "ref": _ref(local_id),
-            "created_at": utc_now_iso(),
-            "role": role,
-            "source": source,
-            "filename": safe_name,
-            "sha256": _sha256(content),
-            "size_bytes": len(content),
-        }
-        write_json(directory / "metadata.json", metadata)
-        return _ref(local_id)
+    def _baseline_state_path(self) -> Path:
+        return self.baselines / "state.toml"
 
-    def ingest_text(
-        self,
-        *,
-        role: str,
-        text: str,
-        source: str | None = None,
-        filename: str = "content.txt",
-    ) -> str:
-        return self.ingest_bytes(
-            role=role,
-            content=text.encode("utf-8"),
-            source=source,
-            filename=filename,
-        )
-
-    def ingest_file(self, path: Path, *, role: str, source: str | None = None) -> str:
-        try:
-            content = path.read_bytes()
-        except OSError as exc:
-            raise ReviewLedgerStorageError(f"unable to ingest {path}: {exc}") from exc
-        return self.ingest_bytes(
-            role=role,
-            content=content,
-            source=source or str(path),
-            filename=path.name,
-        )
-
-    def _baseline_index_path(self) -> Path:
-        return self.baselines / "index.json"
-
-    def _baseline_index(self) -> dict[str, Any]:
-        path = self._baseline_index_path()
+    def _baseline_state(self) -> dict[str, Any]:
+        path = self._baseline_state_path()
         if not path.is_file():
-            return {"schema_version": 1, "active_ref": None, "records": []}
-        index = _read_json(path)
-        if index.get("schema_version") != 1 or not isinstance(
-            index.get("records"), list
-        ):
-            raise ReviewLedgerStorageError(f"invalid baseline index {path}")
-        return index
+            return {"schema_version": 1, "active_ref": None}
+        try:
+            from tomlkit import parse
+
+            document = parse(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ReviewLedgerStorageError(
+                f"unable to read baseline state {path}: {exc}"
+            ) from exc
+        if document.get("schema_version") != 1:
+            raise ReviewLedgerStorageError(f"invalid baseline state {path}")
+        return {
+            "schema_version": 1,
+            "active_ref": document.get("active_baseline"),
+        }
+
+    def _write_baseline_state(self, active_ref: str) -> dict[str, Any]:
+        from tomlkit import dumps, table
+
+        document = table()
+        document.add("schema_version", 1)
+        document.add("active_baseline", active_ref)
+        path = self._baseline_state_path()
+        atomic_write_text(path, dumps(document))
+        return {"schema_version": 1, "active_ref": active_ref}
+
+    def _baseline_path(self, value: str) -> Path:
+        local_id = _local_id(value, "baseline")
+        return self.baselines / f"{local_id}.md"
 
     def create_baseline(
         self,
@@ -226,143 +181,155 @@ class ArtifactStore:
             supersedes_ref = _ref(_local_id(supersedes, "baseline"))
             self.baseline(supersedes_ref)
 
-        request_ref = self.ingest_text(
-            role="baseline-request",
-            text=request,
-            source="user-request",
-            filename="request.txt",
-        )
         root = repository_root.resolve()
-        source_refs: list[str] = []
+        source_descriptors: list[dict[str, Any]] = []
         for path in source_files:
-            resolved = path.resolve()
-            try:
-                source = resolved.relative_to(root).as_posix()
-            except ValueError:
-                source = str(resolved)
-            source_refs.append(
-                self.ingest_file(path, role="baseline-source", source=source)
-            )
-
-        local_id, directory = _claim_directory(self.baselines, "baseline")
+            descriptor = self._reference_descriptor(path, root, repository_head)
+            if descriptor["kind"] == "snapshot":
+                current_target = git_blob_descriptor(path, "HEAD", repository=root)
+                if current_target is not None:
+                    raise ReviewLedgerStorageError(
+                        f"tracked baseline source {path} is unavailable at "
+                        f"source revision {repository_head}"
+                    )
+            source_descriptors.append(descriptor)
+        self.baselines.mkdir(parents=True, exist_ok=True)
+        existing_ids = [
+            int(path.stem.removeprefix("baseline-"))
+            for path in self.baselines.glob("baseline-*.md")
+            if path.stem.removeprefix("baseline-").isdigit()
+        ]
+        local_id = f"baseline-{max(existing_ids, default=0) + 1:04d}"
         reference = _ref(local_id)
         created_at = utc_now_iso()
         metadata = {
-            "schema_version": 1,
+            "schema_version": 2,
             "id": local_id,
             "ref": reference,
             "created_at": created_at,
-            "request_ref": request_ref,
-            "source_refs": source_refs,
-            "repository_head": repository_head,
+            "source_revision": repository_head,
+            "source_descriptors": source_descriptors,
+            "learning_request": request,
             "supersedes": supersedes_ref,
             "body_sha256": _sha256(body.encode("utf-8")),
         }
-        atomic_write_text(directory / "baseline.md", body)
-        write_json(directory / "metadata.json", metadata)
-
-        index = self._baseline_index()
-        record: dict[str, Any] = {
-            "ref": reference,
-            "created_at": created_at,
-            "path": f"{local_id}/baseline.md",
-        }
-        if supersedes_ref is not None:
-            record["supersedes"] = supersedes_ref
-        index["records"].append(record)
+        text = render_front_matter_text(
+            metadata,
+            body,
+            key_order=(
+                "schema_version",
+                "id",
+                "ref",
+                "created_at",
+                "source_revision",
+                "source_descriptors",
+                "learning_request",
+                "supersedes",
+                "body_sha256",
+            ),
+            body_mode="ensure-single-final-newline",
+        )
+        path = self._baseline_path(reference)
+        try:
+            atomic_create_text(path, text)
+        except Exception as exc:
+            raise ReviewLedgerStorageError(
+                f"unable to create baseline document {path}: {exc}"
+            ) from exc
         if activate:
-            index["active_ref"] = reference
-        write_json(self._baseline_index_path(), index)
+            self._write_baseline_state(reference)
         return reference
 
     def baseline(self, value: str) -> dict[str, Any]:
-        directory = self._record_dir(self.baselines, value, "baseline")
-        metadata = _read_json(directory / "metadata.json")
-        body_path = directory / "baseline.md"
+        path = self._baseline_path(value)
+        if not path.is_file():
+            raise ReviewLedgerStorageError(f"unknown baseline record: {value}")
         try:
-            body_hash = _sha256(body_path.read_bytes())
-        except OSError as exc:
+            metadata, body = read_front_matter_document(path)
+        except Exception as exc:
             raise ReviewLedgerStorageError(
-                f"unable to read baseline document {body_path}: {exc}"
+                f"unable to read baseline document {path}: {exc}"
             ) from exc
-        if body_hash != metadata.get("body_sha256"):
+        if _sha256(body.encode("utf-8")) != metadata.get("body_sha256"):
             raise ReviewLedgerStorageError(
-                f"baseline document hash does not match metadata: {body_path}"
+                f"baseline document hash does not match metadata: {path}"
             )
         return metadata
 
     def baseline_bundle(self, value: str) -> dict[str, Any]:
         metadata = self.baseline(value)
-        directory = self._record_dir(self.baselines, value, "baseline")
-        source_refs = [str(ref) for ref in metadata.get("source_refs", [])]
+        path = self._baseline_path(value)
         return {
             "metadata": metadata,
-            "path": str(directory / "baseline.md"),
-            "metadata_path": str(directory / "metadata.json"),
-            "sources": [str(self.input_content_path(ref)) for ref in source_refs],
+            "path": str(path),
+            "metadata_path": str(path),
+            "sources": metadata.get("source_descriptors", []),
         }
 
     def active_baseline_ref(self) -> str | None:
-        return self._baseline_index().get("active_ref")
+        return cast(str | None, self._baseline_state()["active_ref"])
 
     def list_baselines(self) -> list[dict[str, Any]]:
-        return list(self._baseline_index()["records"])
+        records: list[dict[str, Any]] = []
+        for path in sorted(self.baselines.glob("baseline-*.md")):
+            try:
+                metadata, _body = read_front_matter_document(path)
+            except Exception as exc:
+                raise ReviewLedgerStorageError(
+                    f"unable to read baseline document {path}: {exc}"
+                ) from exc
+            records.append(
+                {
+                    "ref": metadata["ref"],
+                    "created_at": metadata["created_at"],
+                    "path": path.name,
+                    "supersedes": metadata.get("supersedes"),
+                }
+            )
+        return records
 
     def activate_baseline(self, value: str) -> dict[str, Any]:
         metadata = self.baseline(value)
-        index = self._baseline_index()
-        index["active_ref"] = metadata["ref"]
-        write_json(self._baseline_index_path(), index)
-        return index
+        return self._write_baseline_state(str(metadata["ref"]))
 
-    def store_change(self, capture: ChangeCapture) -> str:
-        local_id, directory = _claim_directory(self.changes, "change")
-        (directory / "untracked").mkdir()
-        atomic_write_text(directory / "patch.diff", capture.patch)
-        atomic_write_text(directory / "status.txt", capture.status)
-        atomic_write_text(directory / "stat.txt", capture.stat)
-        atomic_write_text(directory / "commits.txt", capture.commits)
-        untracked_metadata: list[dict[str, Any]] = []
-        for item in capture.untracked_files:
-            try:
-                relative = validate_relative_posix_path(item.relative_path)
-            except Exception as exc:
-                raise ReviewLedgerStorageError(
-                    f"unsafe untracked path {item.relative_path!r}: {exc}"
-                ) from exc
-            target = directory / "untracked" / relative
-            _atomic_write_bytes(target, item.content)
-            untracked_metadata.append(
+    def store_change(self, capture: ChangeCapture) -> tuple[GitTarget, str | None]:
+        target = GitTarget.from_capture(capture)
+        snapshot_ref: str | None = None
+        if capture.kind == "worktree":
+            snapshot_id, snapshot_dir = _claim_directory(self.snapshots, "worktree")
+            untracked_dir = snapshot_dir / "untracked"
+            untracked_dir.mkdir()
+            files: list[dict[str, Any]] = []
+            for item in capture.untracked_files:
+                try:
+                    relative = validate_relative_posix_path(item.relative_path)
+                except Exception as exc:
+                    raise ReviewLedgerStorageError(
+                        f"unsafe untracked path {item.relative_path!r}: {exc}"
+                    ) from exc
+                _atomic_write_bytes(untracked_dir / relative, item.content)
+                files.append(
+                    {
+                        "path": relative,
+                        "sha256": _sha256(item.content),
+                        "size_bytes": len(item.content),
+                        "is_symlink": item.is_symlink,
+                    }
+                )
+            atomic_write_text(snapshot_dir / "patch.diff", capture.patch)
+            snapshot_ref = _ref(snapshot_id)
+            write_json(
+                snapshot_dir / "metadata.json",
                 {
-                    "path": relative,
-                    "sha256": _sha256(item.content),
-                    "size_bytes": len(item.content),
-                    "is_symlink": item.is_symlink,
-                }
+                    "schema_version": 1,
+                    "id": snapshot_id,
+                    "ref": snapshot_ref,
+                    "captured_head": target.captured_head or target.head,
+                    "patch_sha256": _sha256(capture.patch.encode("utf-8")),
+                    "files": files,
+                },
             )
-        metadata = {
-            "schema_version": 2,
-            "id": local_id,
-            "ref": _ref(local_id),
-            "created_at": utc_now_iso(),
-            "kind": capture.kind,
-            "selector": capture.target,
-            "base_ref": capture.base_ref,
-            "head_ref": capture.head_ref,
-            "base": capture.base,
-            "head": capture.head,
-            "merge_base": capture.merge_base,
-            "captured_head": capture.captured_head,
-            "repository_name": capture.repository_root.name,
-            "author": capture.author,
-            "authored_at": capture.authored_at,
-            "subject": capture.subject,
-            "patch_sha256": _sha256(capture.patch.encode("utf-8")),
-            "changed_files": list(capture.changed_files),
-            "untracked_files": untracked_metadata,
-        }
-        write_json(directory / "metadata.json", metadata)
-        return _ref(local_id)
+        return target, snapshot_ref
 
     def _context_baseline_ref(self, value: str | None) -> str:
         baseline_ref = value if value is not None else self.active_baseline_ref()
@@ -375,58 +342,69 @@ class ArtifactStore:
         self.baseline(canonical_ref)
         return canonical_ref
 
+    def _reference_descriptor(
+        self, path: Path, repository_root: Path, revision: str | None
+    ) -> dict[str, Any]:
+        if revision is not None:
+            descriptor = git_blob_descriptor(path, revision, repository=repository_root)
+            if descriptor is not None:
+                return descriptor
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise ReviewLedgerStorageError(
+                f"unable to read reference {path}: {exc}"
+            ) from exc
+        reference_id, directory = _claim_directory(self.references, "reference")
+        filename = Path(path.name).name or "reference.bin"
+        content_path = directory / filename
+        _atomic_write_bytes(content_path, content)
+        try:
+            source_path = (
+                path.resolve().relative_to(repository_root.resolve()).as_posix()
+            )
+        except ValueError:
+            source_path = str(path.resolve())
+        return {
+            "kind": "snapshot",
+            "path": source_path,
+            "snapshot_path": content_path.relative_to(self.root).as_posix(),
+            "sha256": _sha256(content),
+            "size_bytes": len(content),
+            "ref": _ref(reference_id),
+        }
+
     def create_context(
         self,
         *,
-        change_ref: str,
+        target: GitTarget,
         request: str,
+        goal: GoalContract | None = None,
         reference_files: Iterable[Path] = (),
-        repository_root: Path | None = None,
+        repository_root: Path,
+        worktree_snapshot_ref: str | None = None,
         baseline_ref: str | None = None,
         based_on_review: str | None = None,
     ) -> str:
         selected_baseline = self._context_baseline_ref(baseline_ref)
-        self._record_dir(self.changes, change_ref, "change")
-        request_ref = self.ingest_text(
-            role="request",
-            text=request,
-            source="user-request",
-            filename="request.txt",
-        )
-        reference_refs: list[str] = []
-        for path in reference_files:
-            source = str(path)
-            if repository_root is not None:
-                try:
-                    source = (
-                        path.resolve().relative_to(repository_root.resolve()).as_posix()
-                    )
-                except ValueError:
-                    source = str(path.resolve())
-            reference_refs.append(
-                self.ingest_file(path, role="reference", source=source)
-            )
+        root = repository_root.resolve()
+        reference_descriptors = [
+            self._reference_descriptor(path, root, target.head)
+            for path in reference_files
+        ]
         local_id, directory = _claim_directory(self.contexts, "context")
-        change_meta = self.change_metadata(change_ref)
         document = {
-            "schema_version": 2,
+            "schema_version": 3,
             "id": local_id,
             "ref": _ref(local_id),
             "created_at": utc_now_iso(),
-            "change_ref": change_ref,
             "baseline_ref": selected_baseline,
-            "target": {
-                "kind": change_meta["kind"],
-                "selector": change_meta["selector"],
-                "base_ref": change_meta.get("base_ref"),
-                "head_ref": change_meta.get("head_ref"),
-                "base": change_meta.get("base"),
-                "head": change_meta.get("head"),
-                "merge_base": change_meta.get("merge_base"),
-                "captured_head": change_meta.get("captured_head"),
-            },
-            "request_ref": request_ref,
-            "reference_refs": reference_refs,
+            "target": asdict(target),
+            "goal": serialize_goal_contract(goal or no_goal_contract()),
+            "worktree_snapshot_ref": worktree_snapshot_ref,
+            "repository_root": str(root),
+            "review_focus": request,
+            "reference_descriptors": reference_descriptors,
             "based_on_review": based_on_review,
         }
         write_json(directory / "context.json", document)
@@ -437,34 +415,23 @@ class ArtifactStore:
         *,
         capture: ChangeCapture,
         request: str,
+        goal: GoalContract | None = None,
         reference_files: Iterable[Path] = (),
         baseline_ref: str | None = None,
         based_on_review: str | None = None,
     ) -> str:
         selected_baseline = self._context_baseline_ref(baseline_ref)
-        change_ref = self.store_change(capture)
+        target, snapshot_ref = self.store_change(capture)
         return self.create_context(
-            change_ref=change_ref,
+            target=target,
             request=request,
+            goal=goal,
             reference_files=reference_files,
             repository_root=capture.repository_root,
+            worktree_snapshot_ref=snapshot_ref,
             baseline_ref=selected_baseline,
             based_on_review=based_on_review,
         )
-
-    def input_metadata(self, value: str) -> dict[str, Any]:
-        directory = self._record_dir(self.inputs, value, "input")
-        return _read_json(directory / "metadata.json")
-
-    def input_content_path(self, value: str) -> Path:
-        directory = self._record_dir(self.inputs, value, "input")
-        metadata = _read_json(directory / "metadata.json")
-        filename = str(metadata.get("filename") or "content.bin")
-        return directory / Path(filename).name
-
-    def change_metadata(self, value: str) -> dict[str, Any]:
-        directory = self._record_dir(self.changes, value, "change")
-        return _read_json(directory / "metadata.json")
 
     def context(self, value: str) -> dict[str, Any]:
         directory = self._record_dir(self.contexts, value, "context")
@@ -472,32 +439,93 @@ class ArtifactStore:
 
     def context_bundle(self, value: str) -> dict[str, Any]:
         context = self.context(value)
-        change_dir = self._record_dir(
-            self.changes, str(context["change_ref"]), "change"
+        context_path = (
+            self._record_dir(self.contexts, value, "context") / "context.json"
         )
+        target_data = cast(dict[str, Any], context["target"])
+        target = GitTarget(**target_data)
         baseline = self.baseline_bundle(str(context["baseline_ref"]))
-        request_ref = str(context["request_ref"])
-        references = [str(item) for item in context.get("reference_refs", [])]
+        repository_root = Path(str(context["repository_root"]))
+        paths: dict[str, Any] = {
+            "baseline": baseline["path"],
+            "baseline_metadata": baseline["metadata_path"],
+            "context": str(context_path),
+        }
+
+        snapshot_ref = context.get("worktree_snapshot_ref")
+        if snapshot_ref is not None:
+            snapshot_dir = self._record_dir(
+                self.snapshots, str(snapshot_ref), "worktree"
+            )
+            snapshot_metadata = _read_json(snapshot_dir / "metadata.json")
+            patch_path = snapshot_dir / "patch.diff"
+            if _sha256(patch_path.read_bytes()) != snapshot_metadata.get(
+                "patch_sha256"
+            ):
+                raise ReviewLedgerStorageError(
+                    f"worktree patch hash mismatch: {patch_path}"
+                )
+            for item in snapshot_metadata.get("files", []):
+                file_path = snapshot_dir / "untracked" / str(item["path"])
+                if _sha256(file_path.read_bytes()) != item.get("sha256"):
+                    raise ReviewLedgerStorageError(
+                        f"worktree snapshot file hash mismatch: {file_path}"
+                    )
+            paths.update(
+                {
+                    "patch": str(patch_path),
+                    "untracked": str(snapshot_dir / "untracked"),
+                    "snapshot_metadata": str(snapshot_dir / "metadata.json"),
+                }
+            )
+        else:
+            evidence = render_target_evidence(repository_root, target)
+            evidence_dir = self.cache_root / str(context["id"]) / "target"
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            for name, evidence_content in evidence.items():
+                suffix = ".diff" if name == "patch" else ".txt"
+                evidence_path = evidence_dir / f"{name}{suffix}"
+                atomic_write_text(evidence_path, evidence_content)
+                paths[name] = str(evidence_path)
+
+        references: list[str] = []
+        reference_dir = self.cache_root / str(context["id"]) / "references"
+        for number, descriptor_value in enumerate(
+            context.get("reference_descriptors", []), start=1
+        ):
+            descriptor = cast(dict[str, Any], descriptor_value)
+            if descriptor.get("kind") == "git-blob":
+                blob_descriptor = cast(dict[str, str], descriptor)
+                reference_content = read_git_blob(
+                    blob_descriptor, repository=repository_root
+                )
+            elif descriptor.get("kind") == "snapshot":
+                snapshot_path = self.root / str(descriptor["snapshot_path"])
+                reference_content = snapshot_path.read_bytes()
+                if _sha256(reference_content) != descriptor.get("sha256"):
+                    raise ReviewLedgerStorageError(
+                        f"reference snapshot hash mismatch: {snapshot_path}"
+                    )
+            else:
+                raise ReviewLedgerStorageError("unknown reference descriptor kind")
+            reference_dir.mkdir(parents=True, exist_ok=True)
+            filename = Path(str(descriptor.get("path") or "reference.bin")).name
+            materialized = reference_dir / f"{number:04d}-{filename}"
+            _atomic_write_bytes(materialized, reference_content)
+            references.append(str(materialized))
+        paths["references"] = references
+        paths["reference_descriptors"] = context.get("reference_descriptors", [])
         return {
             "context": context,
             "context_ref": context["ref"],
             "baseline_ref": context["baseline_ref"],
-            "change_ref": context["change_ref"],
             "target": context["target"],
-            "paths": {
-                "baseline": baseline["path"],
-                "baseline_metadata": baseline["metadata_path"],
-                "change_metadata": str(change_dir / "metadata.json"),
-                "patch": str(change_dir / "patch.diff"),
-                "status": str(change_dir / "status.txt"),
-                "stat": str(change_dir / "stat.txt"),
-                "commits": str(change_dir / "commits.txt"),
-                "untracked": str(change_dir / "untracked"),
-                "request": str(self.input_content_path(request_ref)),
-                "references": [
-                    str(self.input_content_path(item)) for item in references
-                ],
-            },
+            "goal": context["goal"],
+            "baseline_source_revision": target.base or target.head,
+            "worktree_snapshot_ref": context.get("worktree_snapshot_ref"),
+            "review_focus": context["review_focus"],
+            "reference_descriptors": context.get("reference_descriptors", []),
+            "paths": paths,
         }
 
     def _review_directory(self, value: str) -> Path:
@@ -510,8 +538,14 @@ class ArtifactStore:
     def _version_path(directory: Path, review_id: str, version: int) -> Path:
         return directory / f"{review_id}-v{version:04d}.md"
 
-    def _read_index(self, directory: Path) -> dict[str, Any]:
-        return _read_json(directory / "index.json")
+    def _review_versions(self, directory: Path, review_id: str) -> list[int]:
+        versions: list[int] = []
+        for path in directory.glob(f"{review_id}-v*.md"):
+            try:
+                versions.append(int(path.stem.rsplit("-v", maxsplit=1)[1]))
+            except ValueError:
+                continue
+        return sorted(versions)
 
     def create_review(
         self,
@@ -526,18 +560,16 @@ class ArtifactStore:
         if review_ref is None:
             review_id, directory = self._new_review_directory()
             version = 1
-            versions: list[dict[str, Any]] = []
         else:
             review_id = _local_id(review_ref, "review")
             directory = self._review_directory(review_id)
-            index = self._read_index(directory)
-            version = int(index.get("latest_version", 0)) + 1
-            versions = list(index.get("versions", []))
+            versions = self._review_versions(directory, review_id)
+            version = (versions[-1] if versions else 0) + 1
 
         created_at = utc_now_iso()
         previous_ref = None if version == 1 else f"{_ref(review_id)}@v{version - 1}"
         metadata: dict[str, object] = {
-            "schema_version": 2,
+            "schema_version": 3,
             "id": review_id,
             "ref": _ref(review_id),
             "version": version,
@@ -545,16 +577,21 @@ class ArtifactStore:
             "title": title or f"Review {review_id} version {version}",
             "verdict": verdict,
             "context_ref": context_ref,
-            "change_ref": context["change_ref"],
             "baseline_ref": context["baseline_ref"],
-            "request_ref": context["request_ref"],
-            "reference_refs": context.get("reference_refs", []),
+            "baseline_sha256": self.baseline(str(context["baseline_ref"]))[
+                "body_sha256"
+            ],
+            "target": context["target"],
+            "goal": context.get("goal"),
+            "review_focus": context["review_focus"],
+            "reference_descriptors": context.get("reference_descriptors", []),
+            "based_on_review": context.get("based_on_review"),
+            "worktree_snapshot_ref": context.get("worktree_snapshot_ref"),
             "supersedes": previous_ref,
         }
-        rendered_body = body
         text = render_front_matter_text(
             metadata,
-            rendered_body,
+            body,
             key_order=(
                 "schema_version",
                 "id",
@@ -564,10 +601,14 @@ class ArtifactStore:
                 "title",
                 "verdict",
                 "context_ref",
-                "change_ref",
                 "baseline_ref",
-                "request_ref",
-                "reference_refs",
+                "baseline_sha256",
+                "target",
+                "goal",
+                "review_focus",
+                "reference_descriptors",
+                "based_on_review",
+                "worktree_snapshot_ref",
                 "supersedes",
             ),
             body_mode="ensure-single-final-newline",
@@ -579,24 +620,6 @@ class ArtifactStore:
             raise ReviewLedgerStorageError(
                 f"unable to create review version {path}: {exc}"
             ) from exc
-        versions.append(
-            {
-                "version": version,
-                "created_at": created_at,
-                "verdict": verdict,
-                "context_ref": context_ref,
-                "baseline_ref": context["baseline_ref"],
-                "path": path.name,
-            }
-        )
-        index_doc = {
-            "schema_version": 2,
-            "id": review_id,
-            "ref": _ref(review_id),
-            "latest_version": version,
-            "versions": versions,
-        }
-        write_json(directory / "index.json", index_doc)
         return _ref(review_id), version, path
 
     def review_version(
@@ -604,8 +627,8 @@ class ArtifactStore:
     ) -> tuple[dict[str, object], str, Path]:
         review_id = _local_id(value, "review")
         directory = self._review_directory(review_id)
-        index = self._read_index(directory)
-        selected = int(index["latest_version"]) if version is None else version
+        versions = self._review_versions(directory, review_id)
+        selected = (versions[-1] if versions else 0) if version is None else version
         path = self._version_path(directory, review_id, selected)
         if not path.is_file():
             raise ReviewLedgerStorageError(
@@ -623,7 +646,14 @@ class ArtifactStore:
             return []
         records: list[dict[str, Any]] = []
         for directory in sorted(self.reviews.glob("review-*")):
-            index_path = directory / "index.json"
-            if index_path.is_file():
-                records.append(_read_json(index_path))
+            if not directory.is_dir():
+                continue
+            versions = self._review_versions(directory, directory.name)
+            if not versions:
+                continue
+            metadata, _body, _path = self.review_version(_ref(directory.name))
+            record = dict(metadata)
+            record["latest_version"] = versions[-1]
+            record["versions"] = versions
+            records.append(record)
         return records

@@ -167,15 +167,16 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     )
     range_context = json.loads(capsys.readouterr().out)
     assert range_context["target"]["kind"] == "range"
-    assert range_context["target"]["selector"] == f"{initial}..HEAD"
-    assert Path(range_context["paths"]["untracked"]).is_dir()
+    assert range_context["baseline_source_revision"] == initial
+    assert "untracked" not in range_context["paths"]
     range_metadata = json.loads(
-        Path(range_context["paths"]["change_metadata"]).read_text(encoding="utf-8")
+        Path(range_context["paths"]["context"]).read_text(encoding="utf-8")
     )
-    assert range_metadata["schema_version"] == 2
-    assert range_metadata["selector"] == f"{initial}..HEAD"
-    assert range_metadata["base"] == initial
-    assert range_metadata["head"] == main_head
+    assert range_metadata["schema_version"] == 3
+    range_target = range_metadata["target"]
+    assert range_target["selector"] == f"{initial}..HEAD"
+    assert range_target["base"] == initial
+    assert range_target["head"] == main_head
     range_stat = Path(range_context["paths"]["stat"]).read_text(encoding="utf-8")
     range_commits = Path(range_context["paths"]["commits"]).read_text(encoding="utf-8")
     assert "app.py" in range_stat
@@ -183,7 +184,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     assert first_main_commit in range_commits
     assert main_head in range_commits
     assert len(range_commits.splitlines()) == 2
-
+    range_patch = Path(range_context["paths"]["patch"]).read_text(encoding="utf-8")
     base_ref = git(git_repo, "symbolic-ref", "--short", "HEAD")
     git(git_repo, "checkout", "-b", "feature")
     feature_head = _commit(
@@ -214,16 +215,18 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     assert branch_context["target"]["kind"] == "branch"
     assert branch_context["target"]["selector"] == "feature"
     assert branch_context["target"]["base_ref"] == base_ref
+    assert branch_context["baseline_source_revision"] == main_head
     branch_metadata = json.loads(
-        Path(branch_context["paths"]["change_metadata"]).read_text(encoding="utf-8")
+        Path(branch_context["paths"]["context"]).read_text(encoding="utf-8")
     )
-    assert branch_metadata["schema_version"] == 2
-    assert branch_metadata["selector"] == "feature"
-    assert branch_metadata["base_ref"] == base_ref
-    assert branch_metadata["head_ref"] == "feature"
-    assert branch_metadata["base"] == main_head
-    assert branch_metadata["head"] == feature_head
-    assert branch_metadata["merge_base"] == main_head
+    assert branch_metadata["schema_version"] == 3
+    branch_target = branch_metadata["target"]
+    assert branch_target["selector"] == "feature"
+    assert branch_target["base_ref"] == base_ref
+    assert branch_target["head_ref"] == "feature"
+    assert branch_target["base"] == main_head
+    assert branch_target["head"] == feature_head
+    assert branch_target["merge_base"] == main_head
     branch_stat = Path(branch_context["paths"]["stat"]).read_text(encoding="utf-8")
     branch_commits = Path(branch_context["paths"]["commits"]).read_text(
         encoding="utf-8"
@@ -231,6 +234,26 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     assert "plan.md" in branch_stat
     assert feature_head in branch_commits
     assert len(branch_commits.splitlines()) == 1
+
+    assert (
+        main(
+            [
+                "context",
+                "show",
+                range_context["context_ref"],
+                "--repo",
+                str(git_repo),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    refreshed_range = json.loads(capsys.readouterr().out)
+    assert refreshed_range["target"]["head"] == main_head
+    assert (
+        Path(refreshed_range["paths"]["patch"]).read_text(encoding="utf-8")
+        == range_patch
+    )
 
 
 def test_root_revision_has_stat_and_commit_evidence(git_repo: Path) -> None:

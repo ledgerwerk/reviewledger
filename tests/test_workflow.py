@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import json
 import uuid
 from pathlib import Path
+from typing import cast
 
 import pytest
 from ledgercore import (
+    StorageKind,
     load_ledger_project,
-    set_local_mount_override,
-    write_ledger_local_config,
     write_ledger_manifest,
 )
 from ledgercore.manifest import (
@@ -17,32 +16,43 @@ from ledgercore.manifest import (
     MountDefinition,
 )
 
+from reviewledger.baseline import baseline_template
 from reviewledger.errors import (
     ReviewLedgerConfigError,
     ReviewLedgerStorageError,
 )
 from reviewledger.git import capture_revision, capture_worktree
+from reviewledger.models import GitTarget
 from reviewledger.project import initialize_project, load_project_paths
 from reviewledger.storage import ArtifactStore
 
 from .conftest import git, seed_active_baseline
 
 
-def test_initialize_registers_schema3_storage(git_repo: Path) -> None:
+def test_initialize_registers_default_external_storage(git_repo: Path) -> None:
     paths = initialize_project(git_repo)
 
     assert paths.manifest_path.is_file()
     assert paths.config_path.is_file()
     assert (paths.data_path / ".ledger-project.toml").is_file()
     assert paths.config_root == git_repo / ".ledger" / "reviewledger"
+    assert paths.cache_path != paths.data_path
     assert not (git_repo / ".reviewledger").exists()
+    assert not (git_repo / ".ledger" / "reviewledger" / "data").exists()
     assert load_project_paths(git_repo).data_path == paths.data_path
+    assert (git_repo.parent / "ledger" / ".ledger-store.toml").is_file()
+
     manifest = paths.manifest_path.read_text(encoding="utf-8")
     assert "[ledgers.reviewledger.mounts.data]" in manifest
-    assert 'storage = "project"' in manifest
+    assert 'storage = "external"' in manifest
+    assert 'root = "../ledger"' in manifest
+    assert "[ledgers.reviewledger.mounts.cache]" in manifest
+    assert 'storage = "cache"' in manifest
 
 
-def test_revision_context_ingests_request_refs_and_patch(git_repo: Path) -> None:
+def test_revision_context_references_git_blobs_and_derives_patch(
+    git_repo: Path,
+) -> None:
     initialize_project(git_repo)
     (git_repo / "app.py").write_text("def value():\n    return 2\n", encoding="utf-8")
     (git_repo / "test_app.py").write_text(
@@ -62,13 +72,19 @@ def test_revision_context_ingests_request_refs_and_patch(git_repo: Path) -> None
     bundle = store.context_bundle(context_ref)
 
     assert bundle["context"]["target"]["selector"] == revision
-    assert Path(bundle["paths"]["request"]).read_text(encoding="utf-8") == (
-        "Do the changes fulfill plan.md?"
-    )
+    assert bundle["review_focus"] == "Do the changes fulfill plan.md?"
+    descriptor = bundle["reference_descriptors"][0]
+    assert descriptor["kind"] == "git-blob"
+    assert descriptor["path"] == "plan.md"
+    assert descriptor["commit"] == revision
     assert "Change value to 2" in Path(bundle["paths"]["references"][0]).read_text(
         encoding="utf-8"
     )
     assert "return 2" in Path(bundle["paths"]["patch"]).read_text(encoding="utf-8")
+    assert not (store.root / "inputs").exists()
+    assert "change_ref" not in bundle["context"]
+    assert "request_ref" not in bundle["context"]
+    assert not (store.root / "changes").exists()
 
 
 def test_context_creation_requires_a_baseline_before_storing_capture(
@@ -97,7 +113,7 @@ def test_context_pins_baseline_across_activation_changes(git_repo: Path) -> None
     second_ref = store.create_baseline(
         request="Add another review policy example.",
         source_files=[],
-        body=first_path.read_text(encoding="utf-8") + "\n<!-- revised -->\n",
+        body=baseline_template() + "\n<!-- revised -->\n",
         repository_root=git_repo,
         repository_head=git(git_repo, "rev-parse", "HEAD"),
         supersedes=first_ref,
@@ -119,14 +135,14 @@ def test_context_pins_baseline_across_activation_changes(git_repo: Path) -> None
 
     pinned = store.context_bundle(default_context)
     explicitly_pinned = store.context_bundle(explicit_context)
-    assert pinned["context"]["schema_version"] == 2
+    assert pinned["context"]["schema_version"] == 3
     assert pinned["baseline_ref"] == first_ref
     assert pinned["paths"]["baseline"] == str(first_path)
     assert explicitly_pinned["baseline_ref"] == second_ref
     assert store.active_baseline_ref() == second_ref
 
 
-def test_worktree_capture_includes_untracked_file_bytes(git_repo: Path) -> None:
+def test_worktree_capture_uses_external_immutable_snapshot(git_repo: Path) -> None:
     initialize_project(git_repo)
     (git_repo / "app.py").write_text("def value():\n    return 3\n", encoding="utf-8")
     (git_repo / "new.bin").write_bytes(b"\x00review\xff")
@@ -139,26 +155,74 @@ def test_worktree_capture_includes_untracked_file_bytes(git_repo: Path) -> None:
         request="Review local changes.",
     )
     context = store.context(context_ref)
-    change_id = str(context["change_ref"]).split(":", 1)[1]
-    change_dir = paths.data_path / "changes" / change_id
+    snapshot_ref = context["worktree_snapshot_ref"]
+    snapshot_id = str(snapshot_ref).split(":", 1)[1]
+    snapshot_dir = paths.data_path / "snapshots" / snapshot_id
 
     assert "app.py" in capture.status
     assert ".ledger/reviewledger" not in capture.status
     assert any(item.relative_path == "new.bin" for item in capture.untracked_files)
-    assert (change_dir / "untracked" / "new.bin").read_bytes() == b"\x00review\xff"
+    assert (snapshot_dir / "untracked" / "new.bin").read_bytes() == b"\x00review\xff"
+    assert not (paths.data_path / "changes").exists()
+    assert not any(
+        (snapshot_dir / name).exists()
+        for name in ("status.txt", "stat.txt", "commits.txt")
+    )
+    (git_repo / "app.py").write_text("def value():\n    return 1\n", encoding="utf-8")
+    (git_repo / "new.bin").unlink()
+
     bundle = store.context_bundle(context_ref)
-    assert Path(bundle["paths"]["stat"]).read_text(encoding="utf-8") == capture.stat
+    assert Path(bundle["paths"]["patch"]).read_text(encoding="utf-8") == capture.patch
     assert (
         Path(bundle["paths"]["untracked"]) / "new.bin"
     ).read_bytes() == b"\x00review\xff"
-    assert "app.py" in capture.stat
-    assert Path(bundle["paths"]["commits"]).read_text(encoding="utf-8") == ""
+    assert "stat" not in bundle["paths"]
+    assert "commits" not in bundle["paths"]
     assert all(
         ".ledger/reviewledger" not in item.relative_path
         for item in capture.untracked_files
     )
-    assert "stat" in bundle["paths"]
-    assert "commits" in bundle["paths"]
+
+
+def test_worktree_snapshot_hash_is_verified(git_repo: Path) -> None:
+    initialize_project(git_repo)
+    (git_repo / "app.py").write_text("def value():\n    return 3\n", encoding="utf-8")
+    store = seed_active_baseline(git_repo)
+    context_ref = store.create_context_from_capture(
+        capture=capture_worktree(git_repo), request="Review local changes."
+    )
+    snapshot_ref = store.context(context_ref)["worktree_snapshot_ref"]
+    snapshot_id = str(snapshot_ref).split(":", 1)[1]
+    patch_path = store.root / "snapshots" / snapshot_id / "patch.diff"
+    patch_path.write_text("tampered", encoding="utf-8")
+
+    with pytest.raises(ReviewLedgerStorageError, match="worktree patch hash mismatch"):
+        store.context_bundle(context_ref)
+
+
+def test_external_reference_snapshot_is_hashed(git_repo: Path, tmp_path: Path) -> None:
+    initialize_project(git_repo)
+    store = seed_active_baseline(git_repo)
+    external_reference = tmp_path / "policy.md"
+    external_reference.write_bytes(b"External review policy.\n")
+    context_ref = store.create_context_from_capture(
+        capture=capture_worktree(git_repo),
+        request="Review the external policy reference.",
+        reference_files=[external_reference],
+    )
+    descriptor = store.context(context_ref)["reference_descriptors"][0]
+    assert descriptor["kind"] == "snapshot"
+    snapshot_path = store.root / str(descriptor["snapshot_path"])
+    assert snapshot_path.read_bytes() == external_reference.read_bytes()
+    bundle = store.context_bundle(context_ref)
+    materialized = Path(bundle["paths"]["references"][0]).read_bytes()
+    assert materialized == external_reference.read_bytes()
+
+    snapshot_path.write_bytes(b"tampered")
+    with pytest.raises(
+        ReviewLedgerStorageError, match="reference snapshot hash mismatch"
+    ):
+        store.context_bundle(context_ref)
 
 
 def test_review_revisions_are_append_only(git_repo: Path) -> None:
@@ -176,11 +240,13 @@ def test_review_revisions_are_append_only(git_repo: Path) -> None:
         verdict="request-changes",
         body="## Decision\n\nA regression test is missing.",
     )
+    first_context = store.context(context1)
     context2 = store.create_context(
-        change_ref=str(store.context(context1)["change_ref"]),
+        target=GitTarget(**first_context["target"]),
         request="Check only whether the implementation matches the first plan item.",
         reference_files=[git_repo / "plan.md"],
         repository_root=git_repo,
+        worktree_snapshot_ref=first_context["worktree_snapshot_ref"],
         based_on_review=f"{review_ref}@v1",
     )
     same_ref, version2, path2 = store.create_review(
@@ -198,10 +264,16 @@ def test_review_revisions_are_append_only(git_repo: Path) -> None:
     assert path1.is_file() and path2.is_file()
     metadata1, body1, _ = store.review_version(review_ref, version1)
     metadata2, body2, _ = store.review_version(review_ref, version2)
-    assert metadata1["schema_version"] == 2
-    assert metadata2["schema_version"] == 2
+    assert metadata1["schema_version"] == 3
+    assert metadata2["schema_version"] == 3
     assert metadata1["baseline_ref"] == store.context(context1)["baseline_ref"]
     assert metadata2["baseline_ref"] == store.context(context2)["baseline_ref"]
+    assert metadata1["goal"]["source"] == "none"
+    assert metadata1["review_focus"] == "Can this be accepted?"
+    assert (
+        metadata1["baseline_sha256"]
+        == store.baseline(str(metadata1["baseline_ref"]))["body_sha256"]
+    )
     assert metadata1["supersedes"] is None
     assert metadata2["supersedes"] == f"{review_ref}@v1"
     assert body1 == "## Decision\n\nA regression test is missing.\n"
@@ -211,10 +283,10 @@ def test_review_revisions_are_append_only(git_repo: Path) -> None:
     )
     assert "## Verdict" not in body1 and "## Verdict" not in body2
     assert path1.read_text(encoding="utf-8") != path2.read_text(encoding="utf-8")
-    index = json.loads((path1.parent / "index.json").read_text(encoding="utf-8"))
-    assert index["schema_version"] == 2
-    assert index["latest_version"] == 2
-    assert len(index["versions"]) == 2
+    assert not (path1.parent / "index.json").exists()
+    record = store.list_reviews()[0]
+    assert record["latest_version"] == 2
+    assert record["versions"] == [1, 2]
 
 
 def test_revision_capture_accepts_explicit_pr_base(git_repo: Path) -> None:
@@ -258,60 +330,58 @@ def test_initialize_preserves_other_ledger_registrations(git_repo: Path) -> None
     assert set(loaded.manifest.ledgers) == {"other", "reviewledger"}
 
 
-def test_init_rejects_non_project_registration(git_repo: Path) -> None:
-    manifest = LedgerProjectManifest(
-        schema_version=3,
-        project_uuid=str(uuid.uuid4()),
-        project_name="project",
-        ledgers={
-            "reviewledger": LedgerRegistration(
-                name="reviewledger",
-                mounts={"data": MountDefinition(name="data", storage="user-data")},
-            )
-        },
-    )
-    write_ledger_manifest(git_repo / ".ledger" / "ledger.toml", manifest)
+@pytest.mark.parametrize("storage", ["project", "user-data"])
+def test_initialize_supports_explicit_data_storage(
+    git_repo: Path, storage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "user-data"))
+    paths = initialize_project(git_repo, data_storage=cast(StorageKind, storage))
 
-    with pytest.raises(ReviewLedgerConfigError, match="must use project storage"):
-        initialize_project(git_repo)
-
-
-def test_load_rejects_non_project_local_override(git_repo: Path) -> None:
-    initialize_project(git_repo)
     loaded = load_ledger_project(git_repo)
-    overrides = set_local_mount_override(
-        loaded,
-        "reviewledger",
-        "data",
-        storage="external",
-        root="../reviewledger-data",
+    assert loaded.effective_ledgers["reviewledger"].mounts["data"].storage == storage
+    assert paths.data_path.is_dir()
+    if storage == "project":
+        assert paths.data_path == git_repo / ".ledger" / "reviewledger" / "data"
+    else:
+        assert git_repo not in paths.data_path.parents
+
+
+def test_initialize_local_storage_override_keeps_shared_external_default(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "user-data"))
+    paths = initialize_project(
+        git_repo,
+        data_storage="user-data",
+        local_storage_override=True,
     )
-    write_ledger_local_config(loaded.locator.local_config_path, overrides)
 
-    with pytest.raises(
-        ReviewLedgerConfigError, match="local overrides are unsupported"
-    ):
-        load_project_paths(git_repo)
+    loaded = load_ledger_project(git_repo)
+    assert loaded.manifest.ledgers["reviewledger"].mounts["data"].storage == "external"
+    assert (
+        loaded.effective_ledgers["reviewledger"].mounts["data"].storage == "user-data"
+    )
+    assert (git_repo / ".ledger" / "ledger.local.toml").is_file()
+    assert paths.data_path.is_dir()
+    assert git_repo not in paths.data_path.parents
 
 
-def test_artifact_store_writes_and_validates_schema2_marker(tmp_path: Path) -> None:
+def test_artifact_store_does_not_create_store_marker(tmp_path: Path) -> None:
     root = tmp_path / "data"
 
     ArtifactStore(root)
-    marker = json.loads((root / "store.json").read_text(encoding="utf-8"))
 
-    assert marker == {"schema_version": 2, "tool": "reviewledger"}
+    assert root.is_dir()
+    assert not (root / "store.json").exists()
+
+
+def test_artifact_store_does_not_create_inputs_area(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+
     ArtifactStore(root)
 
-
-def test_artifact_store_rejects_unmarked_records(tmp_path: Path) -> None:
-    root = tmp_path / "data"
-    old_record = root / "inputs" / "input-0001"
-    old_record.mkdir(parents=True)
-    (old_record / "metadata.json").write_text("{}", encoding="utf-8")
-
-    with pytest.raises(ReviewLedgerStorageError, match="no migration is available"):
-        ArtifactStore(root)
+    assert not (root / "store.json").exists()
+    assert not (root / "inputs").exists()
 
 
 @pytest.mark.parametrize("binding_location", ["config", "data"])
@@ -335,15 +405,16 @@ def test_load_rejects_foreign_storage_binding(
 
 
 def test_initialize_preserves_existing_review_data(git_repo: Path) -> None:
-    paths = initialize_project(git_repo)
-    store = ArtifactStore(paths.data_path)
-    input_ref = store.ingest_text(role="test", text="preserve me")
-    marker_bytes = (paths.data_path / "store.json").read_bytes()
+    initialize_project(git_repo)
+    store = seed_active_baseline(git_repo)
+    paths = load_project_paths(git_repo)
+    baseline_ref = store.active_baseline_ref()
+    assert baseline_ref is not None
+    assert not (paths.data_path / "store.json").exists()
 
     initialize_project(git_repo)
 
-    reopened = ArtifactStore(load_project_paths(git_repo).data_path)
-    assert reopened.input_content_path(input_ref).read_text(encoding="utf-8") == (
-        "preserve me"
-    )
-    assert (paths.data_path / "store.json").read_bytes() == marker_bytes
+    reopened = ArtifactStore(paths.data_path, cache_root=paths.cache_path)
+    assert reopened.active_baseline_ref() == baseline_ref
+    assert reopened.baseline(baseline_ref)["ref"] == baseline_ref
+    assert not (paths.data_path / "store.json").exists()
