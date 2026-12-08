@@ -22,8 +22,7 @@ def _git(
         result = subprocess.run(
             command,
             check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             encoding="utf-8",
             errors="replace",
         )
@@ -44,8 +43,90 @@ def find_repository_root(start: Path) -> Path:
     return Path(output).resolve()
 
 
+def repository_head(repository: Path) -> str:
+    """Return the repository's current commit SHA."""
+    root = find_repository_root(repository)
+    head = _git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).strip()
+    if not head:
+        raise ReviewLedgerGitError(f"repository has no current commit: {root}")
+    return head
+
+
 def _changed_lines(text: str) -> tuple[str, ...]:
     return tuple(line for line in text.splitlines() if line.strip())
+
+
+def resolve_commit(repository: Path, revision: str) -> str:
+    root = find_repository_root(repository)
+    resolved = _git(root, ["rev-parse", "--verify", f"{revision}^{{commit}}"])
+    return resolved.strip()
+
+
+def merge_base(repository: Path, base_revision: str, head_revision: str) -> str:
+    root = find_repository_root(repository)
+    base = resolve_commit(root, base_revision)
+    head = resolve_commit(root, head_revision)
+    return _git(root, ["merge-base", base, head]).strip()
+
+
+def _parse_range(expression: str) -> tuple[str, str, bool]:
+    if expression.count("...") == 1:
+        base_ref, head_ref = expression.split("...", maxsplit=1)
+        if (
+            not base_ref
+            or not head_ref
+            or base_ref.endswith(".")
+            or head_ref.startswith(".")
+            or ".." in base_ref
+            or ".." in head_ref
+        ):
+            raise ReviewLedgerGitError(
+                f"malformed Git range expression: {expression!r}"
+            )
+        return base_ref, head_ref, True
+    if expression.count("..") == 1:
+        base_ref, head_ref = expression.split("..", maxsplit=1)
+        if (
+            not base_ref
+            or not head_ref
+            or base_ref.endswith(".")
+            or head_ref.startswith(".")
+        ):
+            raise ReviewLedgerGitError(
+                f"malformed Git range expression: {expression!r}"
+            )
+        return base_ref, head_ref, False
+    raise ReviewLedgerGitError(f"malformed Git range expression: {expression!r}")
+
+
+def _committed_artifacts(root: Path, base: str, head: str) -> tuple[str, str, str, str]:
+    patch = _git(
+        root,
+        [
+            "diff",
+            "--binary",
+            "--find-renames",
+            "--find-copies",
+            base,
+            head,
+            "--",
+        ],
+    )
+    status = _git(
+        root,
+        ["diff", "--name-status", "--find-renames", base, head, "--"],
+    )
+    stat = _git(root, ["diff", "--stat", base, head, "--"])
+    commits = _git(
+        root,
+        [
+            "log",
+            "--reverse",
+            "--format=%H%x09%P%x09%an%x09%aI%x09%s",
+            f"{base}..{head}",
+        ],
+    )
+    return patch, status, stat, commits
 
 
 def capture_revision(
@@ -56,7 +137,7 @@ def capture_revision(
 ) -> ChangeCapture:
     """Capture a revision diff, defaulting to its first parent as the base."""
     root = find_repository_root(repository)
-    full = _git(root, ["rev-parse", "--verify", f"{revision}^{{commit}}"]).strip()
+    full = resolve_commit(root, revision)
     info = _git(
         root,
         ["show", "-s", "--format=%H%n%P%n%an%n%aI%n%s", full],
@@ -64,12 +145,14 @@ def capture_revision(
     if len(info) < 5:
         raise ReviewLedgerGitError(f"unable to read commit metadata for {revision}")
     parents = info[1].split()
+    base: str | None
+    base_ref: str | None
     if base_revision is not None:
-        base = _git(
-            root, ["rev-parse", "--verify", f"{base_revision}^{{commit}}"]
-        ).strip()
+        base = resolve_commit(root, base_revision)
+        base_ref = base_revision
     else:
         base = parents[0] if parents else None
+        base_ref = base
     if base is None:
         patch = _git(
             root,
@@ -82,7 +165,7 @@ def capture_revision(
                 full,
             ],
         )
-        names = _git(
+        status = _git(
             root,
             [
                 "diff-tree",
@@ -94,35 +177,96 @@ def capture_revision(
                 full,
             ],
         )
-    else:
-        patch = _git(
+        stat = _git(
+            root,
+            ["diff-tree", "--root", "--stat", "--no-commit-id", "-r", full],
+        )
+        commits = _git(
             root,
             [
-                "diff",
-                "--binary",
-                "--find-renames",
-                "--find-copies",
-                base,
+                "log",
+                "--reverse",
+                "--format=%H%x09%P%x09%an%x09%aI%x09%s",
                 full,
-                "--",
             ],
         )
-        names = _git(
-            root,
-            ["diff", "--name-status", "--find-renames", base, full, "--"],
-        )
+    else:
+        patch, status, stat, commits = _committed_artifacts(root, base, full)
     return ChangeCapture(
         kind="revision",
         repository_root=root,
-        target=full,
+        target=revision,
         base=base,
         head=full,
         patch=patch,
-        status=names,
-        changed_files=_changed_lines(names),
+        status=status,
+        stat=stat,
+        commits=commits,
+        changed_files=_changed_lines(status),
         author=info[2],
         authored_at=info[3],
         subject=info[4],
+        base_ref=base_ref,
+        head_ref=revision,
+    )
+
+
+def capture_range(repository: Path, expression: str) -> ChangeCapture:
+    """Capture a two-dot or three-dot committed range."""
+    root = find_repository_root(repository)
+    base_ref, head_ref, three_dot = _parse_range(expression)
+    left = resolve_commit(root, base_ref)
+    head = resolve_commit(root, head_ref)
+    if three_dot:
+        resolved_base = merge_base(root, left, head)
+        merge_base_sha: str | None = resolved_base
+    else:
+        resolved_base = left
+        merge_base_sha = None
+    patch, status, stat, commits = _committed_artifacts(root, resolved_base, head)
+    return ChangeCapture(
+        kind="range",
+        repository_root=root,
+        target=expression,
+        base=resolved_base,
+        head=head,
+        patch=patch,
+        status=status,
+        stat=stat,
+        commits=commits,
+        changed_files=_changed_lines(status),
+        base_ref=base_ref,
+        head_ref=head_ref,
+        merge_base=merge_base_sha,
+    )
+
+
+def capture_branch(
+    repository: Path,
+    branch: str,
+    *,
+    base_revision: str,
+) -> ChangeCapture:
+    """Capture a branch relative to the merge base with an explicit base ref."""
+    root = find_repository_root(repository)
+    head = resolve_commit(root, branch)
+    base_commit = resolve_commit(root, base_revision)
+    resolved_base = merge_base(root, base_commit, head)
+    patch, status, stat, commits = _committed_artifacts(root, resolved_base, head)
+    return ChangeCapture(
+        kind="branch",
+        repository_root=root,
+        target=branch,
+        base=resolved_base,
+        head=head,
+        patch=patch,
+        status=status,
+        changed_files=_changed_lines(status),
+        stat=stat,
+        commits=commits,
+        base_ref=base_revision,
+        head_ref=branch,
+        merge_base=resolved_base,
     )
 
 
@@ -172,6 +316,7 @@ def capture_worktree(
         root,
         ["diff", "--binary", "--find-renames", "HEAD", "--", *pathspecs],
     )
+    stat = _git(root, ["diff", "--stat", "HEAD", "--", *pathspecs])
     status = _git(
         root,
         ["status", "--short", "--untracked-files=all", "--", *pathspecs],
@@ -190,6 +335,11 @@ def capture_worktree(
         head=head,
         patch=patch,
         status=status,
+        stat=stat,
+        commits="",
         changed_files=_changed_lines(status),
         untracked_files=untracked,
+        base_ref="HEAD",
+        head_ref="HEAD",
+        captured_head=head,
     )

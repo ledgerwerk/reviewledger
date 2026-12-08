@@ -5,22 +5,25 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from ledgercore import (
+    ResolvedLedgerLayout,
+    StorageKind,
     atomic_write_text,
-    initialize_config_binding,
-    initialize_external_store,
-    initialize_storage_binding,
     load_ledger_project,
     resolve_ledger_layout,
-    validate_storage_binding,
+    validate_ledger_layout_storage,
     write_ledger_manifest,
 )
 from ledgercore.manifest import (
     LedgerProjectManifest,
     LedgerRegistration,
     MountDefinition,
+)
+from ledgercore.storage_binding import (
+    initialize_config_binding,
+    initialize_storage_binding,
+    validate_storage_binding,
 )
 
 from reviewledger.errors import ReviewLedgerConfigError
@@ -29,7 +32,6 @@ from reviewledger.git import find_repository_root
 TOOL_NAME = "reviewledger"
 LEDGER_CODE = "rv"
 DATA_MOUNT = "data"
-StorageChoice = Literal["project", "external", "user-data"]
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class ProjectPaths:
     project_root: Path
     manifest_path: Path
     config_path: Path
+    config_root: Path
     data_path: Path
     project_uuid: str
 
@@ -51,56 +54,48 @@ def _project_root(start: Path) -> Path:
         return candidate.resolve()
 
 
+def _validate_registration(manifest: LedgerProjectManifest) -> None:
+    existing = manifest.ledgers.get(TOOL_NAME)
+    if existing is None:
+        return
+    if set(existing.mounts) != {DATA_MOUNT}:
+        raise ReviewLedgerConfigError(
+            "reviewledger registration must contain exactly one mount named 'data'"
+        )
+    if existing.mounts[DATA_MOUNT].storage != "project":
+        raise ReviewLedgerConfigError(
+            "reviewledger data mount must use project storage"
+        )
+
+
 def _new_manifest(
     root: Path,
     *,
     project_name: str | None,
-    storage: StorageChoice,
-    external_root: str | None,
 ) -> LedgerProjectManifest:
-    mount = MountDefinition(
-        name=DATA_MOUNT,
-        storage=storage,
-        external_root=external_root,
-    )
     return LedgerProjectManifest(
         schema_version=3,
         project_uuid=str(uuid.uuid4()),
         project_name=project_name or root.name,
         ledgers={
-            TOOL_NAME: LedgerRegistration(name=TOOL_NAME, mounts={DATA_MOUNT: mount})
+            TOOL_NAME: LedgerRegistration(
+                name=TOOL_NAME,
+                mounts={
+                    DATA_MOUNT: MountDefinition(name=DATA_MOUNT, storage="project")
+                },
+            )
         },
     )
 
 
-def _with_registration(
-    manifest: LedgerProjectManifest,
-    *,
-    storage: StorageChoice,
-    external_root: str | None,
-) -> LedgerProjectManifest:
-    existing = manifest.ledgers.get(TOOL_NAME)
-    if existing is not None:
-        mount = existing.mounts.get(DATA_MOUNT)
-        if mount is None:
-            raise ReviewLedgerConfigError(
-                "reviewledger registration exists without a data mount"
-            )
-        if len(existing.mounts) != 1:
-            raise ReviewLedgerConfigError(
-                "reviewledger MVP expects exactly one mount named 'data'"
-            )
+def _with_registration(manifest: LedgerProjectManifest) -> LedgerProjectManifest:
+    _validate_registration(manifest)
+    if TOOL_NAME in manifest.ledgers:
         return manifest
     ledgers = dict(manifest.ledgers)
     ledgers[TOOL_NAME] = LedgerRegistration(
         name=TOOL_NAME,
-        mounts={
-            DATA_MOUNT: MountDefinition(
-                name=DATA_MOUNT,
-                storage=storage,
-                external_root=external_root,
-            )
-        },
+        mounts={DATA_MOUNT: MountDefinition(name=DATA_MOUNT, storage="project")},
     )
     return LedgerProjectManifest(
         schema_version=manifest.schema_version,
@@ -110,37 +105,46 @@ def _with_registration(
     )
 
 
+def _require_project_storage(storage: StorageKind) -> None:
+    if storage != "project":
+        raise ReviewLedgerConfigError(
+            "reviewledger data mount must use project storage; "
+            "local overrides are unsupported"
+        )
+
+
+def _validate_layout_storage(layout: ResolvedLedgerLayout) -> None:
+    report = validate_ledger_layout_storage(layout)
+    failures = [result for result in report.results if not result.valid]
+    if failures:
+        details = "; ".join(
+            f"{result.path}: {result.reason or 'invalid storage binding'}"
+            for result in failures
+        )
+        raise ReviewLedgerConfigError(
+            f"reviewledger storage binding validation failed: {details}"
+        )
+
+
+def _tool_config_path(layout: ResolvedLedgerLayout) -> Path:
+    if layout.tool_config_path is None:
+        raise ReviewLedgerConfigError("reviewledger tool configuration path is missing")
+    return layout.tool_config_path
+
+
 def initialize_project(
     start: Path,
     *,
     project_name: str | None = None,
-    storage: StorageChoice = "project",
-    external_root: str | None = None,
 ) -> ProjectPaths:
-    """Register reviewledger and initialize its bound storage."""
+    """Register reviewledger and initialize its project-local storage."""
     root = _project_root(start)
-    if storage == "external" and not external_root:
-        raise ReviewLedgerConfigError("external storage requires --external-root")
-    if storage != "external" and external_root is not None:
-        raise ReviewLedgerConfigError(
-            "--external-root is only valid with --storage external"
-        )
-
     manifest_path = root / ".ledger" / "ledger.toml"
     if manifest_path.is_file():
         loaded = load_ledger_project(root)
-        manifest = _with_registration(
-            loaded.manifest,
-            storage=storage,
-            external_root=external_root,
-        )
+        manifest = _with_registration(loaded.manifest)
     else:
-        manifest = _new_manifest(
-            root,
-            project_name=project_name,
-            storage=storage,
-            external_root=external_root,
-        )
+        manifest = _new_manifest(root, project_name=project_name)
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     write_ledger_manifest(manifest_path, manifest)
 
@@ -151,11 +155,20 @@ def initialize_project(
         TOOL_NAME,
         local_overrides=loaded.local_overrides,
     )
+    _require_project_storage(
+        loaded.effective_ledgers[TOOL_NAME].mounts[DATA_MOUNT].storage
+    )
+    _validate_layout_storage(layout)
     initialize_config_binding(layout)
+    config_path = _tool_config_path(layout)
     mount = layout.mounts[DATA_MOUNT]
-    if mount.storage == "external" and mount.root is not None:
-        initialize_external_store(mount.root)
-    initialize_storage_binding(mount)
+    mount_validation = validate_storage_binding(mount, allow_missing=True)
+    if not mount_validation.valid:
+        raise ReviewLedgerConfigError(
+            f"reviewledger data storage is invalid: {mount_validation.reason}"
+        )
+    if mount_validation.binding is None:
+        initialize_storage_binding(mount)
     config_text = (
         "# Project-local reviewledger configuration.\n"
         "config_version = 1\n\n"
@@ -163,11 +176,13 @@ def initialize_project(
         f'code = "{LEDGER_CODE}"\n'
         f'name = "{TOOL_NAME}"\n'
     )
-    atomic_write_text(layout.tool_config_path, config_text)
+    if not config_path.exists():
+        atomic_write_text(config_path, config_text)
     return ProjectPaths(
         project_root=root,
         manifest_path=manifest_path,
-        config_path=layout.tool_config_path,
+        config_path=config_path,
+        config_root=config_path.parent,
         data_path=mount.path,
         project_uuid=layout.project_uuid,
     )
@@ -178,6 +193,7 @@ def load_project_paths(start: Path) -> ProjectPaths:
     root = _project_root(start)
     try:
         loaded = load_ledger_project(root)
+        _validate_registration(loaded.manifest)
         layout = resolve_ledger_layout(
             loaded.locator,
             loaded.manifest,
@@ -188,9 +204,12 @@ def load_project_paths(start: Path) -> ProjectPaths:
         raise ReviewLedgerConfigError(
             "reviewledger is not registered; run 'reviewledger init'"
         ) from exc
-    mount = layout.mounts.get(DATA_MOUNT)
-    if mount is None:
-        raise ReviewLedgerConfigError("reviewledger data mount is missing")
+    _require_project_storage(
+        loaded.effective_ledgers[TOOL_NAME].mounts[DATA_MOUNT].storage
+    )
+    _validate_layout_storage(layout)
+    config_path = _tool_config_path(layout)
+    mount = layout.mounts[DATA_MOUNT]
     result = validate_storage_binding(mount)
     if not result.valid:
         raise ReviewLedgerConfigError(
@@ -199,7 +218,8 @@ def load_project_paths(start: Path) -> ProjectPaths:
     return ProjectPaths(
         project_root=root,
         manifest_path=loaded.locator.manifest_path,
-        config_path=layout.tool_config_path,
+        config_path=config_path,
+        config_root=config_path.parent,
         data_path=mount.path,
         project_uuid=layout.project_uuid,
     )

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-TargetKind = Literal["revision", "worktree"]
+TargetKind = Literal["revision", "range", "branch", "worktree"]
 Verdict = Literal["accept", "request-changes", "blocked", "needs-review"]
 
 
@@ -35,3 +35,9 @@ class ChangeCapture:
     author: str | None = None
     authored_at: str | None = None
     subject: str | None = None
+    base_ref: str | None = None
+    head_ref: str | None = None
+    merge_base: str | None = None
+    captured_head: str | None = None
+    stat: str = ""
+    commits: str = ""

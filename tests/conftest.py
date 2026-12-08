@@ -5,13 +5,17 @@ from pathlib import Path
 
 import pytest
 
+from reviewledger.baseline import baseline_template
+from reviewledger.git import repository_head
+from reviewledger.project import load_project_paths
+from reviewledger.storage import ArtifactStore
+
 
 def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
         ["git", "-C", str(repo), *args],
         check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
     return result.stdout.strip()
@@ -32,3 +36,17 @@ def git_repo(tmp_path: Path) -> Path:
     git(repo, "add", ".")
     git(repo, "commit", "-m", "initial")
     return repo
+
+
+def seed_active_baseline(repository: Path) -> ArtifactStore:
+    paths = load_project_paths(repository)
+    store = ArtifactStore(paths.data_path)
+    if store.active_baseline_ref() is None:
+        store.create_baseline(
+            request="Use the test review policy.",
+            source_files=[],
+            body=baseline_template(),
+            repository_root=repository,
+            repository_head=repository_head(repository),
+        )
+    return store
