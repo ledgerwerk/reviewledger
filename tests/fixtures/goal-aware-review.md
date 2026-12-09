@@ -18,8 +18,8 @@ No blocking defects or unmet mandatory criteria were found.
 
 ## Goal coverage
 
-| Criterion                             | Mandatory | Assessment | Evidence                                           |
-| ------------------------------------- | --------- | ---------- | -------------------------------------------------- |
+| Criterion                             | Mandatory | Assessment | Evidence                                            |
+| ------------------------------------- | --------- | ---------- | --------------------------------------------------- |
 | The requested behavior is implemented | yes       | satisfied  | `verdictledger/example.py`, `tests/test_example.py` |
 
 ## Tasklist verification
