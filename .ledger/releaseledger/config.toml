@@ -12,7 +12,7 @@ code = "rl"
 [release]
 default_changelog = "CHANGELOG.md"
 default_status = "planned"
-allow_dirty_worktree = true
+allow_dirty_worktree = false
 # Changelog build defaults.
 
 [changelog]
@@ -35,12 +35,12 @@ postprocessors = []
 standard = ""
 group_mode = "extended"
 link_references = false
-repository_url = ""
+repository_url = "https://github.com/ledgerwerk/reviewledger"
 tag_prefix = "v"
 compare_url_template = ""
 release_url_template = ""
 preamble = ""
-semver = false
+semver = true
 unreleased = true
 # Git-first release evidence.
 
@@ -51,7 +51,7 @@ default_base = "previous_release_tag"
 default_head = "HEAD"
 previous_tag_patterns = ["v{version}", "{version}"]
 include_merges = "nontrivial"
-require_clean_worktree = false
+require_clean_worktree = true
 max_commits = 500
 max_diff_chars_per_commit = 12000
 candidate_status = "draft"

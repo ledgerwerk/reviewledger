@@ -125,12 +125,23 @@ def test_worktree_capture_records_the_exact_head(git_repo: Path) -> None:
     head = git(git_repo, "rev-parse", "HEAD")
     (git_repo / "app.py").write_text("def value():\n    return 4\n", encoding="utf-8")
 
+    (git_repo / "review-10000-v10000.md").write_text(
+        "# Generated review handout\\n", encoding="utf-8"
+    )
+    (git_repo / "review-10000-notes-v10000.md").write_text(
+        "# Unrelated Markdown document\n", encoding="utf-8"
+    )
     capture = capture_worktree(git_repo)
 
     assert capture.target == "WORKTREE"
     assert capture.base == head
     assert capture.head == head
     assert capture.captured_head == head
+    assert [file.relative_path for file in capture.untracked_files] == [
+        "review-10000-notes-v10000.md"
+    ]
+    assert "review-10000-v10000.md" not in capture.status
+    assert "review-10000-notes-v10000.md" in capture.status
 
 
 def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> None:
@@ -168,7 +179,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     )
     range_context = json.loads(capsys.readouterr().out)
     assert range_context["target"]["kind"] == "range"
-    assert range_context["baseline_source_revision"] == initial
+    assert range_context["target_base_revision"] == initial
     assert "untracked" not in range_context["paths"]
     range_metadata = json.loads(
         Path(range_context["paths"]["context"]).read_text(encoding="utf-8")
@@ -217,7 +228,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     assert branch_context["target"]["kind"] == "branch"
     assert branch_context["target"]["selector"] == "feature"
     assert branch_context["target"]["base_ref"] == base_ref
-    assert branch_context["baseline_source_revision"] == main_head
+    assert branch_context["target_base_revision"] == main_head
     branch_metadata = json.loads(
         Path(branch_context["paths"]["context"]).read_text(encoding="utf-8")
     )

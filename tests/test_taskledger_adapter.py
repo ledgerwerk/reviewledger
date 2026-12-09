@@ -191,6 +191,27 @@ def test_active_task_uses_taskledger_active_task_api(
     assert goal.task_ref == "task-0001"
 
 
+def test_active_task_reports_actionable_error_when_none_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    task_api, _plan_api = _install_fake_api(monkeypatch)
+
+    class NoActiveTask(Exception):
+        pass
+
+    def no_active_task(_root: Path) -> dict[str, object]:
+        raise NoActiveTask()
+
+    monkeypatch.setattr(task_api, "show_active_task", no_active_task)
+
+    with pytest.raises(
+        ReviewLedgerError,
+        match=r"Taskledger has no active task; pass --task <task-ref>",
+    ):
+        resolve_task_goal(tmp_path, "active")
+
+
 def test_task_goal_reports_missing_optional_taskledger_dependency(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

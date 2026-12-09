@@ -275,9 +275,10 @@ def test_baseline_hash_matches_canonical_persisted_body(
     expected_body = expected_body.rstrip("\n") + "\n"
 
     assert persisted_body == expected_body
-    assert metadata["body_sha256"] == hashlib.sha256(
-        persisted_body.encode("utf-8")
-    ).hexdigest()
+    assert (
+        metadata["body_sha256"]
+        == hashlib.sha256(persisted_body.encode("utf-8")).hexdigest()
+    )
     assert _canonical_markdown_body("") == ""
 
     store.activate_baseline(reference)

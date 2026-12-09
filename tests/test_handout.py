@@ -6,10 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from reviewledger.assessments import parse_review_assessment
+from reviewledger.assessments import (
+    parse_review_assessment,
+    serialize_review_assessment,
+    validate_review_assessment,
+)
 from reviewledger.cli import main
 from reviewledger.errors import ReviewLedgerError, ReviewLedgerStorageError
-from reviewledger.models import ReviewerMetadata
+from reviewledger.handout_names import is_review_handout_name
+from reviewledger.models import (
+    GoalContract,
+    GoalCriterion,
+    GoalTaskTodo,
+    GoalTodo,
+    ReviewerMetadata,
+)
 
 from .conftest import seed_active_baseline
 
@@ -156,26 +167,28 @@ def test_reviewledger_skill_requires_goal_coverage_and_generic_disclaimer() -> N
         assert required in skill
 
 
-
 def test_reviewer_metadata_and_assessment_sidecar_are_per_version(
     git_repo: Path, capsys
 ) -> None:
     assert main(["init", "--repo", str(git_repo), "--json"]) == 0
     capsys.readouterr()
     store = seed_active_baseline(git_repo)
-    assert main(
-        [
-            "context",
-            "create",
-            "--repo",
-            str(git_repo),
-            "--revision",
-            "HEAD",
-            "--goal",
-            "Check accepted criteria and finding evidence.",
-            "--json",
-        ]
-    ) == 0
+    assert (
+        main(
+            [
+                "context",
+                "create",
+                "--repo",
+                str(git_repo),
+                "--revision",
+                "HEAD",
+                "--goal",
+                "Check accepted criteria and finding evidence.",
+                "--json",
+            ]
+        )
+        == 0
+    )
     context_ref = json.loads(capsys.readouterr().out)["context_ref"]
     reviewer = ReviewerMetadata(
         run_label="terra-low-01",
@@ -193,22 +206,10 @@ def test_reviewer_metadata_and_assessment_sidecar_are_per_version(
     )
     assessment = parse_review_assessment(
         {
-            "schema_version": 1,
-            "criteria": [
-                {
-                    "id": "ac-0001",
-                    "assessment": "satisfied",
-                    "evidence": ["reviewledger/storage.py"],
-                }
-            ],
-            "todos": [
-                {
-                    "id": "todo-0001",
-                    "claimed_status": "done",
-                    "assessment": "unclear",
-                    "evidence": ["check-0001"],
-                }
-            ],
+            "schema_version": 2,
+            "criteria": [],
+            "plan_todos": [],
+            "task_todos": [],
             "findings": [
                 {
                     "id": "F001",
@@ -245,7 +246,6 @@ def test_reviewer_metadata_and_assessment_sidecar_are_per_version(
     assert sidecar["findings"][0]["id"] == "F001"
     assert store.review_assessment(review_ref, version) == sidecar
 
-
     reviewer_v2 = ReviewerMetadata(run_label="sol-01", model="gpt-sol")
     review_ref_v2, version_v2, _record_path_v2 = store.create_review(
         context_ref=context_ref,
@@ -272,7 +272,204 @@ def test_review_assessment_rejects_invalid_values() -> None:
     with pytest.raises(ReviewLedgerError, match="unsupported value"):
         parse_review_assessment(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "findings": [{"id": "F001", "severity": "P4"}],
             }
         )
+
+
+def test_assessment_v2_separates_todos_and_copies_pinned_claim() -> None:
+    assessment = parse_review_assessment(
+        {
+            "schema_version": 2,
+            "criteria": [
+                {"id": "ac-0001", "assessment": "satisfied", "evidence": ["test"]}
+            ],
+            "plan_todos": [{"id": "plan-todo-0001", "assessment": "satisfied"}],
+            "task_todos": [{"id": "todo-0001", "assessment": "unclear"}],
+            "findings": [],
+            "validation": [],
+        }
+    )
+    goal = GoalContract(
+        source="taskledger",
+        title="Task",
+        goal="Complete the task.",
+        criteria=(GoalCriterion("ac-0001", "Required behavior."),),
+        todos=(GoalTodo("plan-todo-0001", "Implement the requirement."),),
+        files=(),
+        test_commands=(),
+        expected_outputs=(),
+        task_todos=(
+            GoalTaskTodo(
+                "todo-0001", "Materialized task claim.", claimed_status="done"
+            ),
+        ),
+    )
+
+    validated = validate_review_assessment(assessment, goal)
+    serialized = serialize_review_assessment(
+        validated,
+        review_ref="rv:review-0001",
+        version=1,
+        verdict="accept",
+        context_ref="rv:context-0001",
+    )
+
+    assert validated.schema_version == 2
+    assert validated.plan_todos[0].id == "plan-todo-0001"
+    assert validated.task_todos[0].claimed_status == "done"
+    assert serialized["task_todos"][0]["claimed_status"] == "done"
+    assert parse_review_assessment(json.loads(json.dumps(serialized))) == validated
+
+
+def test_assessment_v2_rejects_mismatched_pinned_task_status() -> None:
+    assessment = parse_review_assessment(
+        {
+            "schema_version": 2,
+            "task_todos": [
+                {
+                    "id": "todo-0001",
+                    "claimed_status": "open",
+                    "assessment": "satisfied",
+                }
+            ],
+        }
+    )
+    goal = GoalContract(
+        source="taskledger",
+        title="Task",
+        goal="Complete the task.",
+        criteria=(),
+        todos=(),
+        files=(),
+        test_commands=(),
+        expected_outputs=(),
+        task_todos=(
+            GoalTaskTodo(
+                "todo-0001", "Materialized task claim.", claimed_status="done"
+            ),
+        ),
+    )
+
+    with pytest.raises(ReviewLedgerError, match="does not match the pinned task claim"):
+        validate_review_assessment(assessment, goal)
+
+
+@pytest.mark.parametrize(
+    ("field", "rows"),
+    [
+        (
+            "criteria",
+            [
+                {"id": "ac-0001", "assessment": "satisfied"},
+                {"id": "ac-0001", "assessment": "unclear"},
+            ],
+        ),
+        (
+            "plan_todos",
+            [
+                {"id": "plan-todo-0001", "assessment": "satisfied"},
+                {"id": "plan-todo-0001", "assessment": "unclear"},
+            ],
+        ),
+        (
+            "task_todos",
+            [
+                {"id": "todo-0001", "assessment": "satisfied"},
+                {"id": "todo-0001", "assessment": "unclear"},
+            ],
+        ),
+        (
+            "findings",
+            [
+                {
+                    "id": "F001",
+                    "severity": "P1",
+                    "title": "Finding",
+                    "location": "file.py:1",
+                    "scenario": "Invalid input.",
+                    "impact": "It fails.",
+                    "required_correction": "Fix it.",
+                },
+                {
+                    "id": "F001",
+                    "severity": "P2",
+                    "title": "Duplicate finding",
+                    "location": "file.py:2",
+                    "scenario": "Another input.",
+                    "impact": "It also fails.",
+                    "required_correction": "Fix it too.",
+                },
+            ],
+        ),
+        (
+            "validation",
+            [
+                {"command": "pytest -q", "result": "passed"},
+                {"command": "pytest -q", "result": "not_run"},
+            ],
+        ),
+    ],
+)
+def test_assessment_v2_rejects_duplicate_identities(
+    field: str, rows: list[dict[str, object]]
+) -> None:
+    with pytest.raises(ReviewLedgerError, match="identities must be unique"):
+        parse_review_assessment({"schema_version": 2, field: rows})
+
+
+@pytest.mark.parametrize(
+    ("field", "assessment_row", "error"),
+    [
+        (
+            "criteria",
+            {"id": "ac-unknown", "assessment": "satisfied"},
+            "unknown pinned goal ID",
+        ),
+        (
+            "plan_todos",
+            {"id": "plan-unknown", "assessment": "satisfied"},
+            "unknown pinned plan todo",
+        ),
+        (
+            "task_todos",
+            {"id": "todo-unknown", "assessment": "satisfied"},
+            "unknown pinned task todo",
+        ),
+    ],
+)
+def test_assessment_v2_rejects_ids_outside_pinned_context(
+    field: str, assessment_row: dict[str, object], error: str
+) -> None:
+    assessment = parse_review_assessment({"schema_version": 2, field: [assessment_row]})
+    goal = GoalContract(
+        source="taskledger",
+        title="Task",
+        goal="Complete the task.",
+        criteria=(GoalCriterion("ac-0001", "Required behavior."),),
+        todos=(GoalTodo("plan-todo-0001", "Plan requirement."),),
+        files=(),
+        test_commands=(),
+        expected_outputs=(),
+        task_todos=(GoalTaskTodo("todo-0001", "Task claim.", claimed_status="done"),),
+    )
+
+    with pytest.raises(ReviewLedgerError, match=error):
+        validate_review_assessment(assessment, goal)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("review-0001-v0001.md", True),
+        ("review-10000-v10000.md", True),
+        ("review-12345-v00001.md", True),
+        ("review-123-v0001.md", False),
+        ("review-1234x-v0001.md", False),
+    ],
+)
+def test_review_handout_name_detection_supports_long_numeric_ids(
+    name: str, expected: bool
+) -> None:
+    assert is_review_handout_name(name) is expected

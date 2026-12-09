@@ -20,7 +20,7 @@ Use this skill to review a commit, range, branch, or worktree; assess whether a 
 - Review task compliance and general code quality as separate questions. A task-compliant change can still have independent defects.
 - Do not assume compatibility with development-only formats or unpublished local data unless the goal or accepted policy requires it.
 - Never claim a command passed unless you ran it successfully. State checks that were not run.
-- Persist the final handout and report the verdict, task coverage, highest-severity findings, and `handout_path`.
+- Persist the final handout and report the verdict, task coverage, highest-severity findings, and delivery handout path.
 
 Use the pinned baseline's severity and scope rules. If it does not define calibration, use:
 
@@ -84,6 +84,7 @@ Choose one goal source when creating a context:
 
 - `--task active` or `--task <task-ref>` uses Taskledger. Taskledger is optional; if it is unavailable, report the limitation instead of reading its files directly.
 - Taskledger defaults to the accepted plan. Use `--plan-version <n>` or `--use-latest-plan` only when explicitly required, and report the selected plan provenance.
+- If the user names the task shown by `taskledger view`, run `taskledger view`, extract its explicit task reference, and pass that reference to Reviewledger. The task shown by the view is not necessarily Taskledger's active task. Use `--task active` only when Taskledger actually has an active task.
 - `--goal "..."` or `--goal-file <path>` supplies a standalone goal.
 - `--generic` explicitly records that task compliance is not being evaluated.
 
@@ -101,7 +102,7 @@ reviewledger context create \
   --json
 ```
 
-For an intentional generic review, pass `--generic`. For an inline goal, pass `--goal "..."`. Context creation pins the selected target, baseline, goal, criteria, plan provenance, todo claims, and reference descriptors. It exposes derived evidence paths and the default baseline source revision.
+For an intentional generic review, pass `--generic`. For an inline goal, pass `--goal "..."`. Context creation pins the selected target, baseline, goal, criteria, plan provenance, todo claims, and reference descriptors. It exposes derived evidence paths and `target_base_revision`, the target's base revision or head fallback, not the baseline policy source.
 
 ### 4. Inspect pinned inputs and derived evidence
 
@@ -121,6 +122,20 @@ The net patch is the primary change input. Use the commit list for scope, hygien
 For every acceptance criterion, record a status and concrete evidence. Use `satisfied`, `not satisfied`, `blocked`, or `not applicable` with a reason. Check that expected outputs and required tests exist and that claimed validation actually ran.
 
 For each accepted-plan requirement and each current Taskledger task todo, verify behavior and evidence independently. A `done` claim is not proof of implementation. Do not match the two lists by text or ID when Taskledger exposes no explicit per-item relationship.
+
+Before persisting any handout, confirm this completeness gate:
+
+1. `context show` was read.
+2. The exact pinned baseline was read.
+3. The pinned goal, task, and accepted plan were read.
+4. The pinned `patch`, `status`, `stat`, and `commits` evidence was inspected.
+5. Every changed file listed by the status evidence was covered.
+6. Every mandatory acceptance criterion has an assessment.
+7. Every accepted-plan requirement and current Taskledger task claim is assessed or explicitly marked blocked.
+8. Requested validation commands were run or explicitly recorded as not run.
+9. An independent general review was performed after goal-compliance review.
+
+If any mandatory item is incomplete, use verdict `needs-review` or `blocked`, state that the handout is partial, and do not call the review merge-ready or release-ready in the final response.
 
 After goal verification, review the complete net diff independently for correctness, regressions, security, permissions, data integrity, compatibility required by policy, concurrency, failure recovery, maintainability, tests, packaging, and documentation. Do this even when every criterion is satisfied. Do not let the goal narrow the general code review.
 
@@ -189,7 +204,7 @@ reviewledger review create \
   --json
 ```
 
-Canonical review data is stored on the resolved external Ledgercore mount. A byte-identical Markdown handout is exported to the project root by default. JSON keeps `record_path` (canonical record) separate from `handout_path` (delivery). Use `--no-export` for blind runs, `--output` to choose delivery, or `review export <review-ref> --version <n>` to export later. Report the verdict, task coverage, highest-severity findings, and handout path.
+Canonical review data is stored on the resolved external Ledgercore mount. A byte-identical Markdown handout is exported to the project root by default. Create, revise, and export JSON use `handout_path` for requested delivery and `record_path` for canonical data. Show, list, and compare include `repository_handout_path`, which is null unless the default root copy exists and matches the canonical record; custom exports are not discovered there. Use `--no-export` for blind runs, `--output` to choose delivery, or `review export <review-ref> --version <n>` to export later.
 
 ### 7. Re-review without losing provenance
 
@@ -205,7 +220,6 @@ reviewledger review revise <review-ref> \
 ```
 
 For a branch, include its explicit base. Never overwrite or silently replace an earlier handout.
-
 
 ## Fixed-context independent comparisons
 
@@ -228,7 +242,7 @@ reviewledger review create \
   --json
 ```
 
-Record only harness-supplied values. Optional fields include reviewer session ID, skill SHA-256, harness version, duration, input/output token counts, and cost. The CLI flags are `--reviewer-session-id`, `--reviewer-skill-sha256`, `--reviewer-harness-version`, `--reviewer-duration-ms`, `--reviewer-input-tokens`, `--reviewer-output-tokens`, and `--reviewer-cost-usd`.
+Record only harness-supplied values. For independent comparison runs, populate every reviewer metadata value supplied by the harness. Optional fields include reviewer session ID, skill SHA-256, harness version, duration, input/output token counts, and cost. The CLI flags are `--reviewer-session-id`, `--reviewer-skill-sha256`, `--reviewer-harness-version`, `--reviewer-duration-ms`, `--reviewer-input-tokens`, `--reviewer-output-tokens`, and `--reviewer-cost-usd`. Never guess model or cost information.
 
 Keep runs blind. Do not expose an earlier model's handout or findings to later reviewers. `--no-export` keeps handouts out of the repository root; for strict blindness, also prevent reviewers from accessing prior canonical records through the shared data mount or use isolated sessions/workspaces. Export chosen handouts only after every run is complete.
 
@@ -245,22 +259,33 @@ reviewledger review compare \
   --output ./review-comparison.md
 ```
 
-Comparison uses the latest version of each selected review. It reports the shared context, target, baseline hash, task/plan provenance, reviewer fields, verdicts, handout paths, and canonical record paths. Missing reviewer metadata is flagged. Explicitly selected reviews from another context are rejected. A relative report path is delivered under the project root. Verdict agreement alone does not establish model quality.
+Comparison uses the latest version of each selected review and requires at least two unique reviews from one shared context. It reports target, baseline hash, task/plan provenance, reviewer fields, verdicts, `repository_handout_path`, and canonical record paths. Missing reviewer metadata and assessment sidecars are flagged. Assessment-dependent metrics are null for unscored runs. Explicitly selected duplicate reviews and reviews from another context are rejected. A relative report path is delivered under the project root. Verdict agreement alone does not establish model quality.
 
 ### Optional structured assessments
 
-Pass `--assessment-file <json>` to `review create` or `review revise` when the reviewer can supply structured results. The JSON is validated and persisted beside the canonical Markdown version. Never reconstruct assessment data from Markdown. The schema contains `schema_version: 1` and optional arrays named `criteria`, `todos`, `findings`, and `validation`. Criteria and todo assessments use `satisfied`, `not_satisfied`, `unclear`, or `not_assessed`. Findings require an ID, severity (`P0` through `P3`), title, location, scenario, impact, and required correction. Validation results use `passed`, `failed`, or `not_run`.
+Pass `--assessment-file <json>` to `review create` or `review revise` when the reviewer can supply structured results. The JSON is validated and persisted beside the canonical Markdown version. Never reconstruct assessment data from Markdown. Assessments are optional for ordinary reviews, but required for model-comparison, benchmarking, and adjudication runs. The schema contains `schema_version: 2` and optional arrays named `criteria`, `plan_todos`, `task_todos`, `findings`, and `validation`. Criteria and both todo kinds use `satisfied`, `not_satisfied`, `unclear`, or `not_assessed`. A plan-todo assessment has an ID, assessment, and evidence. A task-todo assessment has an ID, assessment, evidence, and optional `claimed_status`; the status must match the pinned Taskledger claim and is copied from context when omitted. These namespaces must not be merged. Assessment IDs must be unique within each array and belong to the pinned context. Findings require an ID, severity (`P0` through `P3`), title, location, scenario, impact, and required correction. Validation results use `passed`, `failed`, or `not_run`.
 
 Example assessment:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "criteria": [
-    {"id": "ac-0001", "assessment": "satisfied", "evidence": ["file.py:12", "test_x"]}
+    {
+      "id": "ac-0001",
+      "assessment": "satisfied",
+      "evidence": ["file.py:12", "test_x"]
+    }
   ],
-  "todos": [
-    {"id": "todo-0001", "claimed_status": "done", "assessment": "satisfied", "evidence": ["test_x"]}
+  "plan_todos": [
+    {
+      "id": "plan-todo-0001",
+      "assessment": "satisfied",
+      "evidence": ["test_x"]
+    }
+  ],
+  "task_todos": [
+    { "id": "todo-0001", "assessment": "satisfied", "evidence": ["test_x"] }
   ],
   "findings": [
     {
@@ -274,7 +299,7 @@ Example assessment:
       "validation": ["test_invalid_input"]
     }
   ],
-  "validation": [{"command": "pytest -q", "result": "passed"}]
+  "validation": [{ "command": "pytest -q", "result": "passed" }]
 }
 ```
 
@@ -289,21 +314,37 @@ reviewledger review compare \
   --json
 ```
 
-The adjudication document has `schema_version: 1`, `findings` entries containing `id`, `severity` and `status` (`confirmed` or `invalid`), optional `mandatory_criteria` IDs, and optional `expected_verdict`. For example:
+The adjudication document has `schema_version: 2`, canonical `findings` entries containing `id`, `severity`, and `title`, and `review_adjudications` that map a review-local finding ID plus review/version to a canonical finding or mark it invalid. Optional fields are `mandatory_criteria` IDs and `expected_verdict`. A local finding without a mapping is unadjudicated, not automatically a false positive. For example:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "findings": [
-    {"id": "F001", "severity": "P1", "status": "confirmed"},
-    {"id": "F002", "severity": "P1", "status": "invalid"}
+    { "id": "G001", "severity": "P1", "title": "Missing validation" }
+  ],
+  "review_adjudications": [
+    {
+      "review_ref": "rv:review-0001",
+      "version": 1,
+      "finding_id": "F001",
+      "result": "match",
+      "gold_id": "G001"
+    },
+    {
+      "review_ref": "rv:review-0001",
+      "version": 1,
+      "finding_id": "F002",
+      "result": "invalid"
+    }
   ],
   "mandatory_criteria": ["ac-0001"],
   "expected_verdict": "request-changes"
 }
 ```
 
-Metrics include blocking recall, reported P0/P1 findings adjudicated invalid, mandatory criterion coverage, evidence completeness, verdict correctness, repeated-run finding-ID overlap per model, unique confirmed findings, and averages of harness-supplied duration/token/cost fields. Undefined ratios are null. Reviewledger does not create adjudications, infer findings from prose, invent resource measurements, or declare a model sufficient automatically.
+Metrics include `blocking_detection_recall`, which measures detection of canonical P0/P1 findings and does not measure severity accuracy. `blocking_false_positives` counts explicitly invalid local findings reported as P0/P1. Other per-review metrics cover mandatory criterion coverage, evidence completeness, expected-verdict correctness, and unadjudicated findings. Assessment-dependent metrics are null when an assessment is missing; reviewer efficiency averages may still include supplied metadata from those runs. Undefined ratios are null.
+
+Model-level `confirmed_finding_stability` is pairwise Jaccard overlap across canonical matched findings. It is not general finding stability because unmatched findings are not clustered. `unique_true_positives` counts canonical findings detected by one model and not the other compared models. Reviewledger does not create adjudications, infer findings from prose, invent resource measurements, or declare a model sufficient automatically.
 
 Plan requirements and Taskledger task-todo claims are separate values in the pinned goal when the public API has no explicit per-item link. In the installed API their namespaces are `plan-todo-*` and `todo-*`; a plan-level `source_plan_id` does not identify a specific todo. Verify each independently.
 

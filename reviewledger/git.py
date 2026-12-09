@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from reviewledger.errors import ReviewLedgerGitError
-from reviewledger.handout_names import REVIEW_HANDOUT_GIT_GLOB
+from reviewledger.handout_names import is_review_handout_name
 from reviewledger.models import CapturedFile, ChangeCapture, GitTarget
 
 
@@ -296,10 +296,17 @@ def _worktree_pathspecs(root: Path, exclude_paths: Iterable[Path]) -> list[str]:
         except ValueError:
             continue
         excludes.add(f"{relative}/**" if resolved.is_dir() else relative)
+    tracked_and_untracked = _git(
+        root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+    )
+    excludes.update(
+        relative
+        for relative in tracked_and_untracked.split("\0")
+        if relative and "/" not in relative and is_review_handout_name(relative)
+    )
     return [
         ".",
-        *(f":(exclude){item}" for item in sorted(excludes)),
-        f":(exclude,top){REVIEW_HANDOUT_GIT_GLOB}",
+        *(f":(exclude,top){item}" for item in sorted(excludes)),
     ]
 
 

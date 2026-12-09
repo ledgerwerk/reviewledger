@@ -170,10 +170,9 @@ def test_worktree_capture_uses_external_immutable_snapshot(git_repo: Path) -> No
     assert any(item.relative_path == "new.bin" for item in capture.untracked_files)
     assert (snapshot_dir / "untracked" / "new.bin").read_bytes() == b"\x00review\xff"
     assert not (paths.data_path / "changes").exists()
-    assert not any(
-        (snapshot_dir / name).exists()
-        for name in ("status.txt", "stat.txt", "commits.txt")
-    )
+    assert (snapshot_dir / "status.txt").read_text(encoding="utf-8") == capture.status
+    assert (snapshot_dir / "stat.txt").read_text(encoding="utf-8") == capture.stat
+    assert (snapshot_dir / "commits.txt").read_text(encoding="utf-8") == capture.commits
     (git_repo / "app.py").write_text("def value():\n    return 1\n", encoding="utf-8")
     (git_repo / "new.bin").unlink()
 
@@ -182,15 +181,29 @@ def test_worktree_capture_uses_external_immutable_snapshot(git_repo: Path) -> No
     assert (
         Path(bundle["paths"]["untracked"]) / "new.bin"
     ).read_bytes() == b"\x00review\xff"
-    assert "stat" not in bundle["paths"]
-    assert "commits" not in bundle["paths"]
+    assert Path(bundle["paths"]["status"]).read_text(encoding="utf-8") == capture.status
+    assert Path(bundle["paths"]["stat"]).read_text(encoding="utf-8") == capture.stat
+    assert (
+        Path(bundle["paths"]["commits"]).read_text(encoding="utf-8") == capture.commits
+    )
     assert all(
         ".ledger/reviewledger" not in item.relative_path
         for item in capture.untracked_files
     )
 
 
-def test_worktree_snapshot_hash_is_verified(git_repo: Path) -> None:
+@pytest.mark.parametrize(
+    ("filename", "error"),
+    [
+        ("patch.diff", "worktree patch hash mismatch"),
+        ("status.txt", "worktree status hash mismatch"),
+        ("stat.txt", "worktree stat hash mismatch"),
+        ("commits.txt", "worktree commits hash mismatch"),
+    ],
+)
+def test_worktree_snapshot_hash_is_verified(
+    git_repo: Path, filename: str, error: str
+) -> None:
     initialize_project(git_repo)
     (git_repo / "app.py").write_text("def value():\n    return 3\n", encoding="utf-8")
     store = seed_active_baseline(git_repo)
@@ -201,10 +214,10 @@ def test_worktree_snapshot_hash_is_verified(git_repo: Path) -> None:
     )
     snapshot_ref = store.context(context_ref)["worktree_snapshot_ref"]
     snapshot_id = str(snapshot_ref).split(":", 1)[1]
-    patch_path = store.root / "snapshots" / snapshot_id / "patch.diff"
-    patch_path.write_text("tampered", encoding="utf-8")
+    evidence_path = store.root / "snapshots" / snapshot_id / filename
+    evidence_path.write_text("tampered", encoding="utf-8")
 
-    with pytest.raises(ReviewLedgerStorageError, match="worktree patch hash mismatch"):
+    with pytest.raises(ReviewLedgerStorageError, match=error):
         store.context_bundle(context_ref)
 
 

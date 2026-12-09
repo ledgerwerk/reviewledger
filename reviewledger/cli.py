@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -98,11 +99,17 @@ def _reference_paths(values: Sequence[str], root: Path) -> list[Path]:
 
 def _emit(data: MappingLike, *, json_output: bool, human: str) -> None:
     if json_output:
-        print(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False))
+        print(
+            json.dumps(
+                data,
+                indent=2,
+                sort_keys=True,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
     else:
         print(human)
-
-
 
 
 def _export_handout(
@@ -174,6 +181,8 @@ def _export_persisted_handout(
             f"{canonical_path}; retry with `reviewledger review export {review_ref} "
             f"--version {version} --repo {project_root}`."
         ) from exc
+
+
 def _reviewer_metadata(args: argparse.Namespace) -> ReviewerMetadata | None:
     values = (
         args.run_label,
@@ -189,6 +198,17 @@ def _reviewer_metadata(args: argparse.Namespace) -> ReviewerMetadata | None:
         args.reviewer_output_tokens,
         args.reviewer_cost_usd,
     )
+    numeric_values = {
+        "--reviewer-duration-ms": args.reviewer_duration_ms,
+        "--reviewer-input-tokens": args.reviewer_input_tokens,
+        "--reviewer-output-tokens": args.reviewer_output_tokens,
+        "--reviewer-cost-usd": args.reviewer_cost_usd,
+    }
+    for flag, value in numeric_values.items():
+        if value is not None and value < 0:
+            raise ReviewLedgerError(f"{flag} must be non-negative")
+    if args.reviewer_cost_usd is not None and not math.isfinite(args.reviewer_cost_usd):
+        raise ReviewLedgerError("--reviewer-cost-usd must be finite")
     if not any(value is not None for value in values):
         return None
     return ReviewerMetadata(
@@ -225,7 +245,6 @@ def _known_handout_path(project_root: Path, record_path: Path) -> Path | None:
     if candidate.is_file() and candidate.read_bytes() == record_path.read_bytes():
         return candidate
     return None
-
 
 
 MappingLike = dict[str, Any]
@@ -277,7 +296,7 @@ def _context_show(args: argparse.Namespace) -> int:
     _emit(
         bundle,
         json_output=args.json,
-        human=json.dumps(bundle, indent=2, ensure_ascii=False),
+        human=json.dumps(bundle, indent=2, ensure_ascii=False, allow_nan=False),
     )
     return 0
 
@@ -494,12 +513,13 @@ def _review_show(args: argparse.Namespace) -> int:
                 {
                     "metadata": metadata,
                     "body": body,
-                    "handout_path": handout_path,
+                    "repository_handout_path": handout_path,
                     "record_path": str(record_path),
                 },
                 indent=2,
                 sort_keys=True,
                 ensure_ascii=False,
+                allow_nan=False,
             )
         )
     else:
@@ -533,6 +553,102 @@ def _review_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _adjudication_findings(
+    value: object,
+) -> tuple[list[dict[str, str]], set[str]]:
+    if not isinstance(value, list):
+        raise ReviewLedgerError("adjudication findings must be a list")
+    normalized: list[dict[str, str]] = []
+    gold_ids: set[str] = set()
+    for index, finding in enumerate(value):
+        if not isinstance(finding, dict):
+            raise ReviewLedgerError(f"adjudication findings[{index}] must be an object")
+        finding_id = finding.get("id")
+        severity = finding.get("severity")
+        title = finding.get("title")
+        if not isinstance(finding_id, str) or not finding_id.strip():
+            raise ReviewLedgerError(f"adjudication findings[{index}].id is required")
+        if finding_id in gold_ids:
+            raise ReviewLedgerError(f"duplicate adjudicated finding id: {finding_id}")
+        if not isinstance(severity, str) or severity not in {"P0", "P1", "P2", "P3"}:
+            raise ReviewLedgerError(
+                f"adjudication findings[{index}].severity must be P0, P1, P2, or P3"
+            )
+        if not isinstance(title, str) or not title.strip():
+            raise ReviewLedgerError(f"adjudication findings[{index}].title is required")
+        gold_ids.add(finding_id)
+        normalized.append({"id": finding_id, "severity": severity, "title": title})
+    return normalized, gold_ids
+
+
+def _adjudication_mappings(value: object, gold_ids: set[str]) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise ReviewLedgerError("adjudication review_adjudications must be a list")
+    normalized: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str]] = set()
+    for index, mapping in enumerate(value):
+        if not isinstance(mapping, dict):
+            raise ReviewLedgerError(
+                f"adjudication review_adjudications[{index}] must be an object"
+            )
+        review_ref = mapping.get("review_ref")
+        version = mapping.get("version")
+        finding_id = mapping.get("finding_id")
+        result = mapping.get("result")
+        if not isinstance(review_ref, str) or not review_ref.strip():
+            raise ReviewLedgerError(
+                f"adjudication review_adjudications[{index}].review_ref is required"
+            )
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ReviewLedgerError(
+                f"adjudication review_adjudications[{index}].version must be "
+                "a positive integer"
+            )
+        if not isinstance(finding_id, str) or not finding_id.strip():
+            raise ReviewLedgerError(
+                f"adjudication review_adjudications[{index}].finding_id is required"
+            )
+        if not isinstance(result, str) or result not in {"match", "invalid"}:
+            raise ReviewLedgerError(
+                f"adjudication review_adjudications[{index}].result must be "
+                "match or invalid"
+            )
+        mapping_key = (review_ref, version, finding_id)
+        if mapping_key in seen:
+            raise ReviewLedgerError(
+                "duplicate review-local adjudication mapping: "
+                f"{review_ref} v{version} {finding_id}"
+            )
+        gold_id = mapping.get("gold_id")
+        if result == "match":
+            if not isinstance(gold_id, str) or not gold_id:
+                raise ReviewLedgerError(
+                    f"adjudication review_adjudications[{index}].gold_id is "
+                    "required for match"
+                )
+            if gold_id not in gold_ids:
+                raise ReviewLedgerError(
+                    f"adjudication review_adjudications[{index}] references "
+                    f"unknown gold finding: {gold_id}"
+                )
+        elif "gold_id" in mapping:
+            raise ReviewLedgerError(
+                f"adjudication review_adjudications[{index}].gold_id is "
+                "only valid for match"
+            )
+        seen.add(mapping_key)
+        item: dict[str, Any] = {
+            "review_ref": review_ref,
+            "version": version,
+            "finding_id": finding_id,
+            "result": result,
+        }
+        if result == "match":
+            item["gold_id"] = gold_id
+        normalized.append(item)
+    return normalized
+
+
 def _load_adjudication(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -540,46 +656,24 @@ def _load_adjudication(path: Path) -> dict[str, Any]:
         raise ReviewLedgerError(
             f"unable to read adjudication file {path}: {exc}"
         ) from exc
-    if not isinstance(value, dict) or value.get("schema_version") != 1:
-        raise ReviewLedgerError("adjudication file schema_version must be 1")
-    findings = value.get("findings", [])
+    if not isinstance(value, dict) or value.get("schema_version") != 2:
+        raise ReviewLedgerError("adjudication file schema_version must be 2")
+    findings, gold_ids = _adjudication_findings(value.get("findings"))
+    mappings = _adjudication_mappings(value.get("review_adjudications"), gold_ids)
     criteria = value.get("mandatory_criteria", [])
-    if not isinstance(findings, list) or not isinstance(criteria, list):
-        raise ReviewLedgerError(
-            "adjudication findings and mandatory_criteria must be lists"
-        )
-    normalized_findings: list[dict[str, str]] = []
-    seen_ids: set[str] = set()
-    for index, finding in enumerate(findings):
-        if not isinstance(finding, dict):
-            raise ReviewLedgerError(f"adjudication findings[{index}] must be an object")
-        finding_id = finding.get("id")
-        severity = finding.get("severity")
-        status = finding.get("status")
-        if not isinstance(finding_id, str) or not finding_id:
-            raise ReviewLedgerError(f"adjudication findings[{index}].id is required")
-        if finding_id in seen_ids:
-            raise ReviewLedgerError(f"duplicate adjudicated finding id: {finding_id}")
-        if severity not in {"P0", "P1", "P2", "P3"}:
-            raise ReviewLedgerError(
-                f"adjudication findings[{index}].severity must be P0, P1, P2, or P3"
-            )
-        if status not in {"confirmed", "invalid"}:
-            raise ReviewLedgerError(
-                f"adjudication findings[{index}].status must be confirmed or invalid"
-            )
-        seen_ids.add(finding_id)
-        normalized_findings.append(
-            {"id": finding_id, "severity": severity, "status": status}
-        )
-    if not all(isinstance(item, str) and item for item in criteria):
+    if not isinstance(criteria, list) or not all(
+        isinstance(item, str) and item.strip() for item in criteria
+    ):
         raise ReviewLedgerError("adjudication mandatory_criteria must contain strings")
+    if len(set(criteria)) != len(criteria):
+        raise ReviewLedgerError("adjudication mandatory_criteria must be unique")
     expected_verdict = value.get("expected_verdict")
     if expected_verdict is not None and expected_verdict not in VERDICTS:
         raise ReviewLedgerError("adjudication expected_verdict is invalid")
     return {
-        "schema_version": 1,
-        "findings": normalized_findings,
+        "schema_version": 2,
+        "findings": findings,
+        "review_adjudications": mappings,
         "mandatory_criteria": criteria,
         "expected_verdict": expected_verdict,
     }
@@ -596,69 +690,129 @@ def _comparison_metrics(
     blocking_confirmed = {
         finding_id
         for finding_id, finding in gold.items()
-        if finding["status"] == "confirmed" and finding["severity"] in {"P0", "P1"}
-    }
-    adjudicated_invalid = {
-        finding_id
-        for finding_id, finding in gold.items()
-        if finding["status"] == "invalid"
+        if finding["severity"] in {"P0", "P1"}
     }
     mandatory_criteria = set(adjudication["mandatory_criteria"])
     expected_verdict = adjudication["expected_verdict"]
+    reviews_by_ref = {review["review_ref"]: review for review in reviews}
+    mappings_by_review: dict[str, dict[str, dict[str, Any]]] = {}
+    for mapping in adjudication["review_adjudications"]:
+        review_ref = mapping["review_ref"]
+        review = reviews_by_ref.get(review_ref)
+        if review is None:
+            raise ReviewLedgerError(
+                f"adjudication references unselected or unknown review: {review_ref}"
+            )
+        if mapping["version"] != review["version"]:
+            raise ReviewLedgerError(
+                f"adjudication references unknown version: {review_ref} "
+                f"v{mapping['version']} (selected v{review['version']})"
+            )
+        assessment = review.get("assessment")
+        if not isinstance(assessment, dict):
+            raise ReviewLedgerError(
+                f"adjudication references unknown local finding: {review_ref} "
+                f"v{review['version']} {mapping['finding_id']}"
+            )
+        reported_by_id = {
+            finding["id"]: finding for finding in assessment.get("findings", [])
+        }
+        finding_id = mapping["finding_id"]
+        if finding_id not in reported_by_id:
+            raise ReviewLedgerError(
+                f"adjudication references unknown local finding: {review_ref} "
+                f"v{review['version']} {finding_id}"
+            )
+        mappings_by_review.setdefault(review_ref, {})[finding_id] = mapping
+
+    scored_reviews = 0
+    unscored_reviews = 0
+    reviews_missing_assessment: list[str] = []
+    total_unadjudicated = 0
     model_detections: dict[str, set[str]] = {}
     model_runs: dict[str, list[set[str]]] = {}
     for review in reviews:
-        assessment = review.get("assessment") or {}
-        reported = assessment.get("findings", [])
-        reported_by_id = {finding["id"]: finding for finding in reported}
-        reported_ids = set(reported_by_id)
-        detected_blockers = reported_ids & blocking_confirmed
-        detected_confirmed = {
-            finding_id
-            for finding_id in reported_ids
-            if gold.get(finding_id, {}).get("status") == "confirmed"
-        }
-        criterion_ids = {
-            criterion["id"]
-            for criterion in assessment.get("criteria", [])
-            if criterion["assessment"] != "not_assessed"
-        }
-        complete_findings = {
-            finding_id
-            for finding_id in detected_confirmed
-            if reported_by_id[finding_id].get("location")
-            and reported_by_id[finding_id].get("scenario")
-            and reported_by_id[finding_id].get("validation")
-        }
-        review["metrics"] = {
-            "blocking_recall": _ratio(
-                len(detected_blockers), len(blocking_confirmed)
-            ),
-            "blocking_false_positives": sum(
-                finding_id in adjudicated_invalid
+        assessment = review.get("assessment")
+        assessment_available = assessment is not None
+        if assessment is not None and not isinstance(assessment, dict):
+            raise ReviewLedgerError(
+                f"review assessment must be an object: {review['review_ref']}"
+            )
+        if isinstance(assessment, dict):
+            scored_reviews += 1
+            reported = assessment.get("findings", [])
+            reported_by_id = {finding["id"]: finding for finding in reported}
+            local_mappings = mappings_by_review.get(review["review_ref"], {})
+            matched_findings = {
+                finding_id: mapping
+                for finding_id, mapping in local_mappings.items()
+                if mapping["result"] == "match"
+            }
+            matched_gold = {mapping["gold_id"] for mapping in matched_findings.values()}
+            detected_blockers = matched_gold & blocking_confirmed
+            criterion_ids = {
+                criterion["id"]
+                for criterion in assessment.get("criteria", [])
+                if criterion["assessment"] != "not_assessed"
+            }
+            complete_gold = {
+                mapping["gold_id"]
+                for finding_id, mapping in matched_findings.items()
+                if reported_by_id[finding_id].get("location")
+                and reported_by_id[finding_id].get("scenario")
+                and reported_by_id[finding_id].get("validation")
+            }
+            invalid_blocking = sum(
+                mapping["result"] == "invalid"
                 and reported_by_id[finding_id]["severity"] in {"P0", "P1"}
-                for finding_id in reported_ids
-            ),
-            "criterion_coverage": _ratio(
-                len(criterion_ids & mandatory_criteria), len(mandatory_criteria)
-            ),
-            "evidence_completeness": _ratio(
-                len(complete_findings), len(detected_confirmed)
-            ),
-            "verdict_correct": (
-                review.get("verdict") == expected_verdict
-                if expected_verdict is not None
-                else None
-            ),
-        }
+                for finding_id, mapping in local_mappings.items()
+            )
+            unadjudicated = len(set(reported_by_id) - set(local_mappings))
+            total_unadjudicated += unadjudicated
+            review["metrics"] = {
+                "blocking_detection_recall": _ratio(
+                    len(detected_blockers), len(blocking_confirmed)
+                ),
+                "blocking_false_positives": invalid_blocking,
+                "criterion_coverage": _ratio(
+                    len(criterion_ids & mandatory_criteria), len(mandatory_criteria)
+                ),
+                "evidence_completeness": _ratio(len(complete_gold), len(matched_gold)),
+                "verdict_correct": (
+                    review.get("verdict") == expected_verdict
+                    if expected_verdict is not None
+                    else None
+                ),
+                "unadjudicated_findings": unadjudicated,
+            }
+        else:
+            unscored_reviews += 1
+            reviews_missing_assessment.append(review["review_ref"])
+            matched_gold = set()
+            review["metrics"] = {
+                "blocking_detection_recall": None,
+                "blocking_false_positives": None,
+                "criterion_coverage": None,
+                "evidence_completeness": None,
+                "verdict_correct": (
+                    review.get("verdict") == expected_verdict
+                    if expected_verdict is not None
+                    else None
+                ),
+                "unadjudicated_findings": None,
+            }
+        review["assessment_available"] = assessment_available
         reviewer = review.get("reviewer")
         model = reviewer.get("model") if isinstance(reviewer, dict) else None
         if isinstance(model, str) and model:
-            model_detections.setdefault(model, set()).update(detected_confirmed)
-            model_runs.setdefault(model, []).append(reported_ids)
+            model_detections.setdefault(model, set())
+            if assessment_available:
+                model_detections[model].update(matched_gold)
+                model_runs.setdefault(model, []).append(matched_gold)
 
     model_metrics: dict[str, dict[str, Any]] = {}
-    for model, runs in model_runs.items():
+    for model in model_detections:
+        runs = model_runs.get(model, [])
         overlaps: list[float] = []
         for left_index, left in enumerate(runs):
             for right in runs[left_index + 1 :]:
@@ -679,18 +833,27 @@ def _comparison_metrics(
             ]
             efficiency[field] = sum(values) / len(values) if values else None
         other_models = set(model_detections) - {model}
-        other_detections = set().union(
-            *(model_detections[name] for name in other_models)
-        ) if other_models else set()
+        other_detections = (
+            set().union(*(model_detections[name] for name in other_models))
+            if other_models
+            else set()
+        )
         model_metrics[model] = {
-            "same_model_stability": sum(overlaps) / len(overlaps) if overlaps else None,
-            "unique_true_positives": len(
-                model_detections[model] & set(gold) - other_detections
+            "confirmed_finding_stability": (
+                sum(overlaps) / len(overlaps) if overlaps else None
             ),
+            "unique_true_positives": len(
+                (model_detections[model] & set(gold)) - other_detections
+            ),
+            "scored_reviews": len(runs),
             "efficiency": efficiency,
         }
     return {
         "blocking_findings": len(blocking_confirmed),
+        "scored_reviews": scored_reviews,
+        "unscored_reviews": unscored_reviews,
+        "reviews_missing_assessment": reviews_missing_assessment,
+        "unadjudicated_findings": total_unadjudicated,
         "model_metrics": model_metrics,
     }
 
@@ -732,14 +895,19 @@ def _comparison_report(data: dict[str, Any]) -> str:
             model=reviewer.get("model") or "",
             effort=reviewer.get("reasoning_effort") or "",
             verdict=review["verdict"],
-            handout=review.get("handout_path") or "not exported",
+            handout=review.get("repository_handout_path") or "not exported",
             record=review["record_path"],
         )
         lines.append(row)
     if data.get("adjudication_metrics") is not None:
         lines.extend(["", "## Adjudication metrics", "", "```json"])
         lines.append(
-            json.dumps(data["adjudication_metrics"], indent=2, sort_keys=True)
+            json.dumps(
+                data["adjudication_metrics"],
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            )
         )
         lines.append("```")
     lines.extend(
@@ -792,6 +960,10 @@ def _review_compare(args: argparse.Namespace) -> int:
         if record.get("context_ref") == args.context
     ]
     reviews: list[dict[str, Any]] = []
+    if len(selected_refs) != len(set(selected_refs)):
+        raise ReviewLedgerError("comparison review refs must be unique")
+    if len(selected_refs) < 2:
+        raise ReviewLedgerError("comparison requires at least two unique reviews")
     for review_ref in selected_refs:
         record = records_by_ref.get(review_ref)
         if record is None:
@@ -814,7 +986,7 @@ def _review_compare(args: argparse.Namespace) -> int:
                 "reviewer": reviewer,
                 "reviewer_metadata_missing": not isinstance(reviewer, dict)
                 or not any(value is not None for value in reviewer.values()),
-                "handout_path": str(handout_path) if handout_path else None,
+                "repository_handout_path": str(handout_path) if handout_path else None,
                 "record_path": str(record_path),
                 "baseline_sha256": metadata["baseline_sha256"],
                 "assessment": store.review_assessment(review_ref, version),
@@ -846,8 +1018,7 @@ def _review_compare(args: argparse.Namespace) -> int:
             _write_comparison_report(root, args.output, args.context, report)
         )
     human = (
-        f"Compared {len(reviews)} reviews for shared context {args.context}.\n"
-        + report
+        f"Compared {len(reviews)} reviews for shared context {args.context}.\n" + report
     )
     _emit(data, json_output=args.json, human=human)
     return 0
@@ -878,11 +1049,21 @@ def _review_list(args: argparse.Namespace) -> int:
         enriched["reviewer"] = metadata.get("reviewer")
         enriched["record_path"] = str(record_path)
         handout_path = _known_handout_path(root, record_path)
-        enriched["handout_path"] = str(handout_path) if handout_path else None
+        enriched["repository_handout_path"] = (
+            str(handout_path) if handout_path else None
+        )
         records.append(enriched)
 
     if args.json:
-        print(json.dumps(records, indent=2, sort_keys=True, ensure_ascii=False))
+        print(
+            json.dumps(
+                records,
+                indent=2,
+                sort_keys=True,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        )
     else:
         for record in records:
             reviewer = record.get("reviewer")
@@ -1151,8 +1332,6 @@ def _add_body(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--title")
 
 
-
-
 def _add_review_export_options(parser: argparse.ArgumentParser) -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--output", help="export handout to this file or directory")
@@ -1161,6 +1340,8 @@ def _add_review_export_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="persist the canonical record without a repository handout",
     )
+
+
 def _add_review_metadata_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run-label")
     parser.add_argument("--reviewer-provider")
@@ -1337,7 +1518,6 @@ def build_parser() -> argparse.ArgumentParser:
     review_show.add_argument("--version", type=int)
     review_show.set_defaults(handler=_review_show)
 
-
     review_export = review_sub.add_parser(
         "export", help="export a stored review handout"
     )
@@ -1360,11 +1540,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="review to include; repeat as needed",
     )
     review_compare.add_argument("--adjudication-file")
-    review_compare.add_argument(
-        "--output", help="write a Markdown comparison report"
-    )
+    review_compare.add_argument("--output", help="write a Markdown comparison report")
     review_compare.set_defaults(handler=_review_compare)
-
 
     review_list = review_sub.add_parser("list", help="list review records")
     _add_common(review_list)

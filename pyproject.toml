@@ -35,15 +35,23 @@ dev = [
   "pytest",
   "ruff",
   "mypy",
+  "build",
+  "twine>=7.0.0",
 ]
-taskledger = ["taskledger"]
+docs = [
+  "sphinx>=7.0.0",
+  "sphinx-rtd-theme>=1.3.0",
+  "myst-parser>=2.0.0",
+]
+taskledger = ["taskledger>=0.8.6,<0.9"]
 
 [project.scripts]
 reviewledger = "reviewledger.cli:main"
 
 [project.urls]
 Repository = "https://github.com/ledgerwerk/reviewledger"
-Issues = "https://github.com/ledgerwerk/ledgerwerk/issues"
+Issues = "https://github.com/ledgerwerk/reviewledger/issues"
+Documentation = "https://github.com/ledgerwerk/reviewledger/tree/main/docs"
 
 [tool.hatch.version]
 source = "vcs"
@@ -57,16 +65,21 @@ version-file = "reviewledger/_version.py"
 [tool.hatch.build.targets.wheel]
 packages = ["reviewledger"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"skills/reviewledger/SKILL.md" = "reviewledger/skills/reviewledger/SKILL.md"
+
 [tool.hatch.build.targets.sdist]
 include = [
   "/reviewledger",
   "/skills/reviewledger/SKILL.md",
   "/tests",
+  "/docs",
   "/README.md",
   "/LICENSE",
   "/CHANGELOG.md",
   "/pyproject.toml",
 ]
+exclude = ["/docs/_build"]
 
 [tool.ruff]
 target-version = "py310"

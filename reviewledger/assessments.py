@@ -8,10 +8,12 @@ from reviewledger.errors import ReviewLedgerError
 from reviewledger.models import (
     AssessmentStatus,
     FindingSeverity,
+    GoalContract,
     ReviewAssessment,
     ReviewCriterionAssessment,
     ReviewFinding,
-    ReviewTodoAssessment,
+    ReviewPlanTodoAssessment,
+    ReviewTaskTodoAssessment,
     ReviewValidation,
     ValidationResult,
 )
@@ -31,6 +33,10 @@ def _string(value: object, location: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ReviewLedgerError(f"assessment {location} must be a non-empty string")
     return value
+
+
+def _optional_string(value: object, location: str) -> str | None:
+    return None if value is None else _string(value, location)
 
 
 def _string_list(value: object, location: str) -> tuple[str, ...]:
@@ -55,10 +61,19 @@ def _assessment(value: object, location: str) -> AssessmentStatus:
     return cast(AssessmentStatus, result)
 
 
+def _require_unique(values: tuple[str, ...], location: str) -> None:
+    if len(set(values)) != len(values):
+        raise ReviewLedgerError(f"assessment {location} identities must be unique")
+
+
 def parse_review_assessment(value: object) -> ReviewAssessment:
     data = _mapping(value, "document")
-    if data.get("schema_version") != 1:
-        raise ReviewLedgerError("assessment schema_version must be 1")
+    if data.get("schema_version") != 2:
+        raise ReviewLedgerError("assessment schema_version must be 2")
+    if "todos" in data:
+        raise ReviewLedgerError(
+            "assessment schema v2 uses plan_todos and task_todos instead of todos"
+        )
 
     criteria = tuple(
         ReviewCriterionAssessment(
@@ -73,18 +88,36 @@ def parse_review_assessment(value: object) -> ReviewAssessment:
         for index, value in enumerate(_rows(data, "criteria"))
         for row in [_mapping(value, f"criteria[{index}]")]
     )
-    todos = tuple(
-        ReviewTodoAssessment(
-            id=_string(row.get("id"), f"todos[{index}].id"),
-            claimed_status=_string(
-                row.get("claimed_status"), f"todos[{index}].claimed_status"
+    plan_todos = tuple(
+        ReviewPlanTodoAssessment(
+            id=_string(row.get("id"), f"plan_todos[{index}].id"),
+            assessment=_assessment(
+                row.get("assessment"), f"plan_todos[{index}].assessment"
             ),
-            assessment=_assessment(row.get("assessment"), f"todos[{index}].assessment"),
-            evidence=_string_list(row.get("evidence", []), f"todos[{index}].evidence"),
+            evidence=_string_list(
+                row.get("evidence", []), f"plan_todos[{index}].evidence"
+            ),
         )
-        for index, value in enumerate(_rows(data, "todos"))
-        for row in [_mapping(value, f"todos[{index}]")]
+        for index, value in enumerate(_rows(data, "plan_todos"))
+        for row in [_mapping(value, f"plan_todos[{index}]")]
     )
+    task_todos = tuple(
+        ReviewTaskTodoAssessment(
+            id=_string(row.get("id"), f"task_todos[{index}].id"),
+            claimed_status=_optional_string(
+                row.get("claimed_status"), f"task_todos[{index}].claimed_status"
+            ),
+            assessment=_assessment(
+                row.get("assessment"), f"task_todos[{index}].assessment"
+            ),
+            evidence=_string_list(
+                row.get("evidence", []), f"task_todos[{index}].evidence"
+            ),
+        )
+        for index, value in enumerate(_rows(data, "task_todos"))
+        for row in [_mapping(value, f"task_todos[{index}]")]
+    )
+
     findings_list: list[ReviewFinding] = []
     for index, value in enumerate(_rows(data, "findings")):
         row = _mapping(value, f"findings[{index}]")
@@ -128,12 +161,72 @@ def parse_review_assessment(value: object) -> ReviewAssessment:
             )
         )
 
+    _require_unique(tuple(item.id for item in criteria), "criteria")
+    _require_unique(tuple(item.id for item in plan_todos), "plan_todos")
+    _require_unique(tuple(item.id for item in task_todos), "task_todos")
+    _require_unique(tuple(item.id for item in findings_list), "findings")
+    _require_unique(tuple(item.command for item in validation_list), "validation")
     return ReviewAssessment(
-        schema_version=1,
+        schema_version=2,
         criteria=criteria,
-        todos=todos,
+        plan_todos=plan_todos,
+        task_todos=task_todos,
         findings=tuple(findings_list),
         validation=tuple(validation_list),
+    )
+
+
+def validate_review_assessment(
+    assessment: ReviewAssessment, goal: GoalContract
+) -> ReviewAssessment:
+    known_criteria = {item.id for item in goal.criteria}
+    unknown_criteria = {item.id for item in assessment.criteria} - known_criteria
+    if unknown_criteria:
+        raise ReviewLedgerError(
+            "assessment criteria reference unknown pinned goal ID: "
+            f"{sorted(unknown_criteria)[0]}"
+        )
+
+    known_plan_todos = {item.id for item in goal.todos}
+    unknown_plan_todos = {item.id for item in assessment.plan_todos} - known_plan_todos
+    if unknown_plan_todos:
+        raise ReviewLedgerError(
+            "assessment plan_todos reference unknown pinned plan todo: "
+            f"{sorted(unknown_plan_todos)[0]}"
+        )
+
+    task_todos = {item.id: item for item in goal.task_todos}
+    normalized_task_todos: list[ReviewTaskTodoAssessment] = []
+    for item in assessment.task_todos:
+        pinned = task_todos.get(item.id)
+        if pinned is None:
+            raise ReviewLedgerError(
+                f"assessment task_todos reference unknown pinned task todo: {item.id}"
+            )
+        if (
+            item.claimed_status is not None
+            and item.claimed_status != pinned.claimed_status
+        ):
+            raise ReviewLedgerError(
+                f"assessment task_todos[{item.id}].claimed_status does not match "
+                "the pinned task claim"
+            )
+        normalized_task_todos.append(
+            ReviewTaskTodoAssessment(
+                id=item.id,
+                claimed_status=pinned.claimed_status,
+                assessment=item.assessment,
+                evidence=item.evidence,
+            )
+        )
+
+    return ReviewAssessment(
+        schema_version=2,
+        criteria=assessment.criteria,
+        plan_todos=assessment.plan_todos,
+        task_todos=tuple(normalized_task_todos),
+        findings=assessment.findings,
+        validation=assessment.validation,
     )
 
 

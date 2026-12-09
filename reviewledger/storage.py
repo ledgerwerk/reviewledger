@@ -25,11 +25,12 @@ from ledgercore import (
 from reviewledger.assessments import (
     parse_review_assessment,
     serialize_review_assessment,
+    validate_review_assessment,
 )
 from reviewledger.baseline import validate_baseline
 from reviewledger.errors import ReviewLedgerError, ReviewLedgerStorageError
 from reviewledger.git import git_blob_descriptor, read_git_blob, render_target_evidence
-from reviewledger.goals import serialize_goal_contract
+from reviewledger.goals import deserialize_goal_contract, serialize_goal_contract
 from reviewledger.models import (
     ChangeCapture,
     GitTarget,
@@ -59,7 +60,6 @@ def _local_id(value: str, expected_kind: str) -> str:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
 
 
 def _canonical_markdown_body(body: str) -> str:
@@ -338,15 +338,21 @@ class ArtifactStore:
                     }
                 )
             atomic_write_text(snapshot_dir / "patch.diff", capture.patch)
+            atomic_write_text(snapshot_dir / "status.txt", capture.status)
+            atomic_write_text(snapshot_dir / "stat.txt", capture.stat)
+            atomic_write_text(snapshot_dir / "commits.txt", capture.commits)
             snapshot_ref = _ref(snapshot_id)
             write_json(
                 snapshot_dir / "metadata.json",
                 {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "id": snapshot_id,
                     "ref": snapshot_ref,
                     "captured_head": target.captured_head or target.head,
                     "patch_sha256": _sha256(capture.patch.encode("utf-8")),
+                    "status_sha256": _sha256(capture.status.encode("utf-8")),
+                    "stat_sha256": _sha256(capture.stat.encode("utf-8")),
+                    "commits_sha256": _sha256(capture.commits.encode("utf-8")),
                     "files": files,
                 },
             )
@@ -507,6 +513,10 @@ class ArtifactStore:
                 self.snapshots, str(snapshot_ref), "worktree"
             )
             snapshot_metadata = _read_json(snapshot_dir / "metadata.json")
+            if snapshot_metadata.get("schema_version") != 2:
+                raise ReviewLedgerStorageError(
+                    "unsupported worktree snapshot metadata schema"
+                )
             patch_path = snapshot_dir / "patch.diff"
             if _sha256(patch_path.read_bytes()) != snapshot_metadata.get(
                 "patch_sha256"
@@ -514,6 +524,14 @@ class ArtifactStore:
                 raise ReviewLedgerStorageError(
                     f"worktree patch hash mismatch: {patch_path}"
                 )
+            for name in ("status", "stat", "commits"):
+                evidence_path = snapshot_dir / f"{name}.txt"
+                if _sha256(evidence_path.read_bytes()) != snapshot_metadata.get(
+                    f"{name}_sha256"
+                ):
+                    raise ReviewLedgerStorageError(
+                        f"worktree {name} hash mismatch: {evidence_path}"
+                    )
             for item in snapshot_metadata.get("files", []):
                 file_path = snapshot_dir / "untracked" / str(item["path"])
                 if _sha256(file_path.read_bytes()) != item.get("sha256"):
@@ -523,6 +541,9 @@ class ArtifactStore:
             paths.update(
                 {
                     "patch": str(patch_path),
+                    "status": str(snapshot_dir / "status.txt"),
+                    "stat": str(snapshot_dir / "stat.txt"),
+                    "commits": str(snapshot_dir / "commits.txt"),
                     "untracked": str(snapshot_dir / "untracked"),
                     "snapshot_metadata": str(snapshot_dir / "metadata.json"),
                 }
@@ -570,7 +591,7 @@ class ArtifactStore:
             "baseline_ref": context["baseline_ref"],
             "target": context["target"],
             "goal": context["goal"],
-            "baseline_source_revision": target.base or target.head,
+            "target_base_revision": target.base or target.head,
             "worktree_snapshot_ref": context.get("worktree_snapshot_ref"),
             "review_focus": context["review_focus"],
             "reference_descriptors": context.get("reference_descriptors", []),
@@ -608,6 +629,13 @@ class ArtifactStore:
         assessment: ReviewAssessment | None = None,
     ) -> tuple[str, int, Path]:
         context = self.context(context_ref)
+        if assessment is not None:
+            goal_value = context.get("goal")
+            if not isinstance(goal_value, dict):
+                raise ReviewLedgerError("review context goal must be an object")
+            assessment = validate_review_assessment(
+                assessment, deserialize_goal_contract(goal_value)
+            )
         if review_ref is None:
             review_id, directory = self._new_review_directory()
             version = 1
@@ -710,8 +738,6 @@ class ArtifactStore:
         metadata, body = read_front_matter_document(path)
         return metadata, body, path
 
-
-
     def review_assessment(
         self, value: str, version: int | None = None
     ) -> dict[str, Any] | None:
@@ -742,14 +768,14 @@ class ArtifactStore:
             "context_ref": metadata["context_ref"],
         }
         if any(
-            document.get(key) != expected
-            for key, expected in expected_identity.items()
+            document.get(key) != expected for key, expected in expected_identity.items()
         ):
             raise ReviewLedgerStorageError(
                 "review assessment identity does not match canonical review: "
                 f"{sidecar_path}"
             )
         return cast(dict[str, Any], document)
+
     def latest_review_context(self, value: str) -> tuple[str, int]:
         metadata, _body, _path = self.review_version(value)
         return str(metadata["context_ref"]), cast(int, metadata["version"])

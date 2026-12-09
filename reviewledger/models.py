@@ -37,6 +37,7 @@ class GoalTaskTodo:
     claimed_evidence: tuple[str, ...] = ()
     source_plan_id: str | None = None
 
+
 @dataclass(frozen=True)
 class GoalContract:
     source: GoalSource
@@ -54,8 +55,6 @@ class GoalContract:
     plan_version: int | None = None
     plan_hash: str | None = None
     task_todos: tuple[GoalTaskTodo, ...] = ()
-
-
 
 
 @dataclass(frozen=True)
@@ -82,9 +81,16 @@ class ReviewCriterionAssessment:
 
 
 @dataclass(frozen=True)
-class ReviewTodoAssessment:
+class ReviewPlanTodoAssessment:
     id: str
-    claimed_status: str
+    assessment: AssessmentStatus
+    evidence: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReviewTaskTodoAssessment:
+    id: str
+    claimed_status: str | None
     assessment: AssessmentStatus
     evidence: tuple[str, ...] = ()
 
@@ -109,9 +115,10 @@ class ReviewValidation:
 
 @dataclass(frozen=True)
 class ReviewAssessment:
-    schema_version: int = 1
+    schema_version: int = 2
     criteria: tuple[ReviewCriterionAssessment, ...] = ()
-    todos: tuple[ReviewTodoAssessment, ...] = ()
+    plan_todos: tuple[ReviewPlanTodoAssessment, ...] = ()
+    task_todos: tuple[ReviewTaskTodoAssessment, ...] = ()
     findings: tuple[ReviewFinding, ...] = ()
     validation: tuple[ReviewValidation, ...] = ()
 

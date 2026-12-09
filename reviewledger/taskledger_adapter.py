@@ -123,6 +123,10 @@ def resolve_task_goal(
             else task_api.show_task(repository_root, task_ref)
         )
     except Exception as exc:
+        if task_ref == "active" and exc.__class__.__name__ == "NoActiveTask":
+            raise ReviewLedgerError(
+                "Taskledger has no active task; pass --task <task-ref>."
+            ) from exc
         raise ReviewLedgerError(
             f"unable to load Taskledger task {task_ref!r}: {exc}"
         ) from exc
