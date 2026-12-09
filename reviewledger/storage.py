@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import tempfile
 from collections.abc import Iterable
@@ -21,11 +22,22 @@ from ledgercore import (
     write_json,
 )
 
+from reviewledger.assessments import (
+    parse_review_assessment,
+    serialize_review_assessment,
+)
 from reviewledger.baseline import validate_baseline
-from reviewledger.errors import ReviewLedgerStorageError
+from reviewledger.errors import ReviewLedgerError, ReviewLedgerStorageError
 from reviewledger.git import git_blob_descriptor, read_git_blob, render_target_evidence
-from reviewledger.goals import no_goal_contract, serialize_goal_contract
-from reviewledger.models import ChangeCapture, GitTarget, GoalContract, Verdict
+from reviewledger.goals import serialize_goal_contract
+from reviewledger.models import (
+    ChangeCapture,
+    GitTarget,
+    GoalContract,
+    ReviewAssessment,
+    ReviewerMetadata,
+    Verdict,
+)
 
 LEDGER_CODE = "rv"
 
@@ -47,6 +59,14 @@ def _local_id(value: str, expected_kind: str) -> str:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+
+def _canonical_markdown_body(body: str) -> str:
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized:
+        return ""
+    return normalized.rstrip("\n") + "\n"
 
 
 def _atomic_write_bytes(path: Path, content: bytes) -> None:
@@ -171,7 +191,8 @@ class ArtifactStore:
         supersedes: str | None = None,
         activate: bool = True,
     ) -> str:
-        errors = validate_baseline(body)
+        canonical_body = _canonical_markdown_body(body)
+        errors = validate_baseline(canonical_body)
         if errors:
             raise ReviewLedgerStorageError(
                 "invalid baseline body: " + "; ".join(errors)
@@ -211,11 +232,11 @@ class ArtifactStore:
             "source_descriptors": source_descriptors,
             "learning_request": request,
             "supersedes": supersedes_ref,
-            "body_sha256": _sha256(body.encode("utf-8")),
+            "body_sha256": _sha256(canonical_body.encode("utf-8")),
         }
         text = render_front_matter_text(
             metadata,
-            body,
+            canonical_body,
             key_order=(
                 "schema_version",
                 "id",
@@ -343,18 +364,37 @@ class ArtifactStore:
         return canonical_ref
 
     def _reference_descriptor(
-        self, path: Path, repository_root: Path, revision: str | None
+        self,
+        path: Path,
+        repository_root: Path,
+        revision: str | None,
+        *,
+        worktree: bool = False,
     ) -> dict[str, Any]:
-        if revision is not None:
-            descriptor = git_blob_descriptor(path, revision, repository=repository_root)
-            if descriptor is not None:
+        descriptor = (
+            git_blob_descriptor(path, revision, repository=repository_root)
+            if revision is not None
+            else None
+        )
+        content: bytes | None = None
+        if descriptor is not None:
+            if not worktree:
                 return descriptor
-        try:
-            content = path.read_bytes()
-        except OSError as exc:
-            raise ReviewLedgerStorageError(
-                f"unable to read reference {path}: {exc}"
-            ) from exc
+            try:
+                content = path.read_bytes()
+            except OSError as exc:
+                raise ReviewLedgerStorageError(
+                    f"unable to read reference {path}: {exc}"
+                ) from exc
+            if content == read_git_blob(descriptor, repository=repository_root):
+                return descriptor
+        if content is None:
+            try:
+                content = path.read_bytes()
+            except OSError as exc:
+                raise ReviewLedgerStorageError(
+                    f"unable to read reference {path}: {exc}"
+                ) from exc
         reference_id, directory = _claim_directory(self.references, "reference")
         filename = Path(path.name).name or "reference.bin"
         content_path = directory / filename
@@ -379,8 +419,9 @@ class ArtifactStore:
         *,
         target: GitTarget,
         request: str,
-        goal: GoalContract | None = None,
+        goal: GoalContract,
         reference_files: Iterable[Path] = (),
+        reference_descriptors: Iterable[dict[str, Any]] = (),
         repository_root: Path,
         worktree_snapshot_ref: str | None = None,
         baseline_ref: str | None = None,
@@ -388,23 +429,29 @@ class ArtifactStore:
     ) -> str:
         selected_baseline = self._context_baseline_ref(baseline_ref)
         root = repository_root.resolve()
-        reference_descriptors = [
-            self._reference_descriptor(path, root, target.head)
+        descriptors = list(reference_descriptors)
+        descriptors.extend(
+            self._reference_descriptor(
+                path,
+                root,
+                target.head,
+                worktree=target.kind == "worktree",
+            )
             for path in reference_files
-        ]
+        )
         local_id, directory = _claim_directory(self.contexts, "context")
         document = {
-            "schema_version": 3,
+            "schema_version": 5,
             "id": local_id,
             "ref": _ref(local_id),
             "created_at": utc_now_iso(),
             "baseline_ref": selected_baseline,
             "target": asdict(target),
-            "goal": serialize_goal_contract(goal or no_goal_contract()),
+            "goal": serialize_goal_contract(goal),
             "worktree_snapshot_ref": worktree_snapshot_ref,
             "repository_root": str(root),
             "review_focus": request,
-            "reference_descriptors": reference_descriptors,
+            "reference_descriptors": descriptors,
             "based_on_review": based_on_review,
         }
         write_json(directory / "context.json", document)
@@ -415,8 +462,9 @@ class ArtifactStore:
         *,
         capture: ChangeCapture,
         request: str,
-        goal: GoalContract | None = None,
+        goal: GoalContract,
         reference_files: Iterable[Path] = (),
+        reference_descriptors: Iterable[dict[str, Any]] = (),
         baseline_ref: str | None = None,
         based_on_review: str | None = None,
     ) -> str:
@@ -429,6 +477,7 @@ class ArtifactStore:
             reference_files=reference_files,
             repository_root=capture.repository_root,
             worktree_snapshot_ref=snapshot_ref,
+            reference_descriptors=reference_descriptors,
             baseline_ref=selected_baseline,
             based_on_review=based_on_review,
         )
@@ -555,6 +604,8 @@ class ArtifactStore:
         body: str,
         title: str | None = None,
         review_ref: str | None = None,
+        reviewer: ReviewerMetadata | None = None,
+        assessment: ReviewAssessment | None = None,
     ) -> tuple[str, int, Path]:
         context = self.context(context_ref)
         if review_ref is None:
@@ -569,7 +620,7 @@ class ArtifactStore:
         created_at = utc_now_iso()
         previous_ref = None if version == 1 else f"{_ref(review_id)}@v{version - 1}"
         metadata: dict[str, object] = {
-            "schema_version": 3,
+            "schema_version": 4,
             "id": review_id,
             "ref": _ref(review_id),
             "version": version,
@@ -582,6 +633,7 @@ class ArtifactStore:
                 "body_sha256"
             ],
             "target": context["target"],
+            "reviewer": asdict(reviewer) if reviewer is not None else None,
             "goal": context.get("goal"),
             "review_focus": context["review_focus"],
             "reference_descriptors": context.get("reference_descriptors", []),
@@ -603,6 +655,7 @@ class ArtifactStore:
                 "context_ref",
                 "baseline_ref",
                 "baseline_sha256",
+                "reviewer",
                 "target",
                 "goal",
                 "review_focus",
@@ -620,6 +673,26 @@ class ArtifactStore:
             raise ReviewLedgerStorageError(
                 f"unable to create review version {path}: {exc}"
             ) from exc
+        if assessment is not None:
+            sidecar_path = path.with_suffix(".json")
+            sidecar = serialize_review_assessment(
+                assessment,
+                review_ref=_ref(review_id),
+                version=version,
+                verdict=verdict,
+                context_ref=context_ref,
+            )
+            try:
+                atomic_create_text(
+                    sidecar_path,
+                    json.dumps(sidecar, indent=2, sort_keys=True, ensure_ascii=False)
+                    + "\n",
+                )
+            except Exception as exc:
+                raise ReviewLedgerStorageError(
+                    f"review version {path} was persisted but assessment sidecar "
+                    f"{sidecar_path} could not be written: {exc}"
+                ) from exc
         return _ref(review_id), version, path
 
     def review_version(
@@ -637,6 +710,46 @@ class ArtifactStore:
         metadata, body = read_front_matter_document(path)
         return metadata, body, path
 
+
+
+    def review_assessment(
+        self, value: str, version: int | None = None
+    ) -> dict[str, Any] | None:
+        metadata, _body, record_path = self.review_version(value, version)
+        sidecar_path = record_path.with_suffix(".json")
+        if not sidecar_path.is_file():
+            return None
+        try:
+            document = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ReviewLedgerStorageError(
+                f"unable to read review assessment {sidecar_path}: {exc}"
+            ) from exc
+        if not isinstance(document, dict):
+            raise ReviewLedgerStorageError(
+                f"review assessment must be a JSON object: {sidecar_path}"
+            )
+        try:
+            parse_review_assessment(document)
+        except ReviewLedgerError as exc:
+            raise ReviewLedgerStorageError(
+                f"invalid review assessment {sidecar_path}: {exc}"
+            ) from exc
+        expected_identity = {
+            "review_ref": metadata["ref"],
+            "version": metadata["version"],
+            "verdict": metadata["verdict"],
+            "context_ref": metadata["context_ref"],
+        }
+        if any(
+            document.get(key) != expected
+            for key, expected in expected_identity.items()
+        ):
+            raise ReviewLedgerStorageError(
+                "review assessment identity does not match canonical review: "
+                f"{sidecar_path}"
+            )
+        return cast(dict[str, Any], document)
     def latest_review_context(self, value: str) -> tuple[str, int]:
         metadata, _body, _path = self.review_version(value)
         return str(metadata["context_ref"]), cast(int, metadata["version"])

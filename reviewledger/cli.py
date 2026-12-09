@@ -6,12 +6,19 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
-from ledgercore import AtomicWriteError, StorageKind, atomic_write_text
+from ledgercore import (
+    AtomicWriteError,
+    StorageKind,
+    atomic_create_text,
+    atomic_write_text,
+)
 
 from reviewledger import __version__
+from reviewledger.assessments import parse_review_assessment
 from reviewledger.baseline import baseline_template, validate_baseline
 from reviewledger.errors import ReviewLedgerError
 from reviewledger.git import (
@@ -22,7 +29,14 @@ from reviewledger.git import (
     repository_head,
 )
 from reviewledger.goals import deserialize_goal_contract, resolve_goal_contract
-from reviewledger.models import GitTarget, GoalContract, Verdict
+from reviewledger.handout_names import is_review_handout_name
+from reviewledger.models import (
+    GitTarget,
+    GoalContract,
+    ReviewAssessment,
+    ReviewerMetadata,
+    Verdict,
+)
 from reviewledger.project import (
     DEFAULT_DATA_STORAGE,
     DEFAULT_EXTERNAL_ROOT,
@@ -89,6 +103,131 @@ def _emit(data: MappingLike, *, json_output: bool, human: str) -> None:
         print(human)
 
 
+
+
+def _export_handout(
+    canonical_path: Path,
+    *,
+    project_root: Path,
+    output: str | None,
+) -> Path:
+    if not is_review_handout_name(canonical_path.name):
+        raise ReviewLedgerError(
+            f"unexpected canonical review handout filename: {canonical_path.name}"
+        )
+    try:
+        canonical_bytes = canonical_path.read_bytes()
+    except OSError as exc:
+        raise ReviewLedgerError(
+            f"unable to read canonical review record {canonical_path}: {exc}"
+        ) from exc
+
+    if output is None:
+        destination = project_root / canonical_path.name
+    else:
+        requested = Path(output)
+        if not requested.is_absolute():
+            requested = project_root / requested
+        if requested.is_dir() or output.endswith("/"):
+            destination = requested / canonical_path.name
+        else:
+            destination = requested
+    destination = destination.resolve()
+
+    if destination.exists():
+        if destination.is_file() and destination.read_bytes() == canonical_bytes:
+            return destination
+        raise ReviewLedgerError(
+            f"handout export collision: {destination} already exists with "
+            "different content"
+        )
+
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        atomic_create_text(destination, canonical_bytes.decode("utf-8"))
+    except Exception as exc:
+        if destination.is_file() and destination.read_bytes() == canonical_bytes:
+            return destination
+        raise ReviewLedgerError(
+            f"unable to export handout to {destination}: {exc}"
+        ) from exc
+    return destination
+
+
+def _export_persisted_handout(
+    canonical_path: Path,
+    *,
+    project_root: Path,
+    output: str | None,
+    review_ref: str,
+    version: int,
+) -> Path | None:
+    try:
+        return _export_handout(
+            canonical_path,
+            project_root=project_root,
+            output=output,
+        )
+    except ReviewLedgerError as exc:
+        raise ReviewLedgerError(
+            f"{exc}. Review {review_ref} v{version} was already persisted at "
+            f"{canonical_path}; retry with `reviewledger review export {review_ref} "
+            f"--version {version} --repo {project_root}`."
+        ) from exc
+def _reviewer_metadata(args: argparse.Namespace) -> ReviewerMetadata | None:
+    values = (
+        args.run_label,
+        args.reviewer_provider,
+        args.reviewer_model,
+        args.reviewer_effort,
+        args.reviewer_harness,
+        args.reviewer_session_id,
+        args.reviewer_skill_sha256,
+        args.reviewer_harness_version,
+        args.reviewer_duration_ms,
+        args.reviewer_input_tokens,
+        args.reviewer_output_tokens,
+        args.reviewer_cost_usd,
+    )
+    if not any(value is not None for value in values):
+        return None
+    return ReviewerMetadata(
+        run_label=args.run_label,
+        provider=args.reviewer_provider,
+        model=args.reviewer_model,
+        reasoning_effort=args.reviewer_effort,
+        harness=args.reviewer_harness,
+        session_id=args.reviewer_session_id,
+        skill_sha256=args.reviewer_skill_sha256,
+        harness_version=args.reviewer_harness_version,
+        duration_ms=args.reviewer_duration_ms,
+        input_tokens=args.reviewer_input_tokens,
+        output_tokens=args.reviewer_output_tokens,
+        cost_usd=args.reviewer_cost_usd,
+    )
+
+
+def _assessment_file(args: argparse.Namespace) -> ReviewAssessment | None:
+    if args.assessment_file is None:
+        return None
+    path = Path(args.assessment_file)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReviewLedgerError(
+            f"unable to read assessment file {path}: {exc}"
+        ) from exc
+    return parse_review_assessment(value)
+
+
+def _known_handout_path(project_root: Path, record_path: Path) -> Path | None:
+    candidate = project_root / record_path.name
+    if candidate.is_file() and candidate.read_bytes() == record_path.read_bytes():
+        return candidate
+    return None
+
+
+
 MappingLike = dict[str, Any]
 
 
@@ -144,13 +283,28 @@ def _context_show(args: argparse.Namespace) -> int:
 
 
 def _review_create(args: argparse.Namespace) -> int:
-    store, _root = _store(Path(args.repo))
+    store, root = _store(Path(args.repo))
     context = store.context(args.context)
+    reviewer = _reviewer_metadata(args)
+    assessment = _assessment_file(args)
     review_ref, version, path = store.create_review(
         context_ref=args.context,
         verdict=cast(Verdict, args.verdict),
         body=_body_text(args),
         title=args.title,
+        reviewer=reviewer,
+        assessment=assessment,
+    )
+    handout_path = (
+        None
+        if args.no_export
+        else _export_persisted_handout(
+            path,
+            project_root=root,
+            output=args.output,
+            review_ref=review_ref,
+            version=version,
+        )
     )
     data = {
         "review_ref": review_ref,
@@ -158,13 +312,22 @@ def _review_create(args: argparse.Namespace) -> int:
         "verdict": args.verdict,
         "context_ref": args.context,
         "baseline_ref": context["baseline_ref"],
-        "handout_path": str(path),
-        "path": str(path),
+        "handout_path": str(handout_path) if handout_path is not None else None,
+        "record_path": str(path),
+        "reviewer": asdict(reviewer) if reviewer is not None else None,
+        "assessment_path": (
+            str(path.with_suffix(".json")) if assessment is not None else None
+        ),
     }
+    location = (
+        f"Handout: {handout_path}"
+        if handout_path is not None
+        else f"Handout not exported. Record: {path}"
+    )
     _emit(
         data,
         json_output=args.json,
-        human=f"Created {review_ref} v{version}: {path}",
+        human=f"Created {review_ref} v{version}. {location}",
     )
     return 0
 
@@ -189,7 +352,14 @@ def _review_revise(args: argparse.Namespace) -> int:
             cast(dict[str, object], previous_context["goal"])
         )
     )
+    if args.clear_ref and args.ref:
+        raise ReviewLedgerError("--clear-ref cannot be combined with --ref")
     refs = _reference_paths(args.ref, root)
+    retained_reference_descriptors = (
+        cast(list[dict[str, Any]], previous_context.get("reference_descriptors", []))
+        if not refs and not args.clear_ref
+        else []
+    )
     based_on = f"{args.review}@v{previous_version}"
     baseline_ref = args.baseline
     if baseline_ref is None:
@@ -207,6 +377,7 @@ def _review_revise(args: argparse.Namespace) -> int:
             request=request,
             goal=goal,
             reference_files=refs,
+            reference_descriptors=retained_reference_descriptors,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
@@ -217,6 +388,7 @@ def _review_revise(args: argparse.Namespace) -> int:
             request=request,
             goal=goal,
             reference_files=refs,
+            reference_descriptors=retained_reference_descriptors,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
@@ -227,6 +399,7 @@ def _review_revise(args: argparse.Namespace) -> int:
             request=request,
             goal=goal,
             reference_files=refs,
+            reference_descriptors=retained_reference_descriptors,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
@@ -237,6 +410,7 @@ def _review_revise(args: argparse.Namespace) -> int:
             request=request,
             goal=goal,
             reference_files=refs,
+            reference_descriptors=retained_reference_descriptors,
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
@@ -247,6 +421,7 @@ def _review_revise(args: argparse.Namespace) -> int:
             request=request,
             goal=goal,
             reference_files=refs,
+            reference_descriptors=retained_reference_descriptors,
             repository_root=root,
             worktree_snapshot_ref=cast(
                 str | None, previous_context.get("worktree_snapshot_ref")
@@ -254,12 +429,32 @@ def _review_revise(args: argparse.Namespace) -> int:
             baseline_ref=baseline_ref,
             based_on_review=based_on,
         )
+    reviewer = _reviewer_metadata(args)
+    assessment = _assessment_file(args)
     review_ref, version, path = store.create_review(
         context_ref=context_ref,
         verdict=cast(Verdict, args.verdict),
         body=_body_text(args),
         title=args.title,
         review_ref=args.review,
+        reviewer=reviewer,
+        assessment=assessment,
+    )
+    handout_path = (
+        None
+        if args.no_export
+        else _export_persisted_handout(
+            path,
+            project_root=root,
+            output=args.output,
+            review_ref=review_ref,
+            version=version,
+        )
+    )
+    location = (
+        f"Handout: {handout_path}"
+        if handout_path is not None
+        else f"Handout not exported. Record: {path}"
     )
     context = store.context(context_ref)
     data = {
@@ -268,28 +463,39 @@ def _review_revise(args: argparse.Namespace) -> int:
         "verdict": args.verdict,
         "context_ref": context_ref,
         "baseline_ref": context["baseline_ref"],
-        "handout_path": str(path),
-        "path": str(path),
+        "handout_path": str(handout_path) if handout_path is not None else None,
+        "record_path": str(path),
+        "reviewer": asdict(reviewer) if reviewer is not None else None,
+        "assessment_path": (
+            str(path.with_suffix(".json")) if assessment is not None else None
+        ),
     }
     _emit(
         data,
         json_output=args.json,
-        human=f"Created {review_ref} v{version}: {path}",
+        human=f"Created {review_ref} v{version}. {location}",
     )
     return 0
 
 
 def _review_show(args: argparse.Namespace) -> int:
-    store, _root = _store(Path(args.repo))
-    metadata, body, path = store.review_version(args.review, args.version)
+    store, root = _store(Path(args.repo))
+    metadata, body, record_path = store.review_version(args.review, args.version)
+    handout_candidate = root / record_path.name
+    handout_path = (
+        str(handout_candidate)
+        if handout_candidate.is_file()
+        and handout_candidate.read_bytes() == record_path.read_bytes()
+        else None
+    )
     if args.json:
         print(
             json.dumps(
                 {
                     "metadata": metadata,
                     "body": body,
-                    "handout_path": str(path),
-                    "path": str(path),
+                    "handout_path": handout_path,
+                    "record_path": str(record_path),
                 },
                 indent=2,
                 sort_keys=True,
@@ -297,21 +503,401 @@ def _review_show(args: argparse.Namespace) -> int:
             )
         )
     else:
-        print(path.read_text(encoding="utf-8"), end="")
+        print(record_path.read_text(encoding="utf-8"), end="")
+    return 0
+
+
+def _review_export(args: argparse.Namespace) -> int:
+    store, root = _store(Path(args.repo))
+    metadata, _body, record_path = store.review_version(args.review, args.version)
+    review_ref = str(metadata["ref"])
+    version = int(cast(int, metadata["version"]))
+    handout_path = _export_persisted_handout(
+        record_path,
+        project_root=root,
+        output=args.output,
+        review_ref=review_ref,
+        version=version,
+    )
+    data = {
+        "review_ref": review_ref,
+        "version": version,
+        "handout_path": str(handout_path),
+        "record_path": str(record_path),
+    }
+    _emit(
+        data,
+        json_output=args.json,
+        human=f"Exported {review_ref} v{version}. Handout: {handout_path}",
+    )
+    return 0
+
+
+def _load_adjudication(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReviewLedgerError(
+            f"unable to read adjudication file {path}: {exc}"
+        ) from exc
+    if not isinstance(value, dict) or value.get("schema_version") != 1:
+        raise ReviewLedgerError("adjudication file schema_version must be 1")
+    findings = value.get("findings", [])
+    criteria = value.get("mandatory_criteria", [])
+    if not isinstance(findings, list) or not isinstance(criteria, list):
+        raise ReviewLedgerError(
+            "adjudication findings and mandatory_criteria must be lists"
+        )
+    normalized_findings: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for index, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            raise ReviewLedgerError(f"adjudication findings[{index}] must be an object")
+        finding_id = finding.get("id")
+        severity = finding.get("severity")
+        status = finding.get("status")
+        if not isinstance(finding_id, str) or not finding_id:
+            raise ReviewLedgerError(f"adjudication findings[{index}].id is required")
+        if finding_id in seen_ids:
+            raise ReviewLedgerError(f"duplicate adjudicated finding id: {finding_id}")
+        if severity not in {"P0", "P1", "P2", "P3"}:
+            raise ReviewLedgerError(
+                f"adjudication findings[{index}].severity must be P0, P1, P2, or P3"
+            )
+        if status not in {"confirmed", "invalid"}:
+            raise ReviewLedgerError(
+                f"adjudication findings[{index}].status must be confirmed or invalid"
+            )
+        seen_ids.add(finding_id)
+        normalized_findings.append(
+            {"id": finding_id, "severity": severity, "status": status}
+        )
+    if not all(isinstance(item, str) and item for item in criteria):
+        raise ReviewLedgerError("adjudication mandatory_criteria must contain strings")
+    expected_verdict = value.get("expected_verdict")
+    if expected_verdict is not None and expected_verdict not in VERDICTS:
+        raise ReviewLedgerError("adjudication expected_verdict is invalid")
+    return {
+        "schema_version": 1,
+        "findings": normalized_findings,
+        "mandatory_criteria": criteria,
+        "expected_verdict": expected_verdict,
+    }
+
+
+def _ratio(numerator: int, denominator: int) -> float | None:
+    return numerator / denominator if denominator else None
+
+
+def _comparison_metrics(
+    reviews: list[dict[str, Any]], adjudication: dict[str, Any]
+) -> dict[str, Any]:
+    gold = {finding["id"]: finding for finding in adjudication["findings"]}
+    blocking_confirmed = {
+        finding_id
+        for finding_id, finding in gold.items()
+        if finding["status"] == "confirmed" and finding["severity"] in {"P0", "P1"}
+    }
+    adjudicated_invalid = {
+        finding_id
+        for finding_id, finding in gold.items()
+        if finding["status"] == "invalid"
+    }
+    mandatory_criteria = set(adjudication["mandatory_criteria"])
+    expected_verdict = adjudication["expected_verdict"]
+    model_detections: dict[str, set[str]] = {}
+    model_runs: dict[str, list[set[str]]] = {}
+    for review in reviews:
+        assessment = review.get("assessment") or {}
+        reported = assessment.get("findings", [])
+        reported_by_id = {finding["id"]: finding for finding in reported}
+        reported_ids = set(reported_by_id)
+        detected_blockers = reported_ids & blocking_confirmed
+        detected_confirmed = {
+            finding_id
+            for finding_id in reported_ids
+            if gold.get(finding_id, {}).get("status") == "confirmed"
+        }
+        criterion_ids = {
+            criterion["id"]
+            for criterion in assessment.get("criteria", [])
+            if criterion["assessment"] != "not_assessed"
+        }
+        complete_findings = {
+            finding_id
+            for finding_id in detected_confirmed
+            if reported_by_id[finding_id].get("location")
+            and reported_by_id[finding_id].get("scenario")
+            and reported_by_id[finding_id].get("validation")
+        }
+        review["metrics"] = {
+            "blocking_recall": _ratio(
+                len(detected_blockers), len(blocking_confirmed)
+            ),
+            "blocking_false_positives": sum(
+                finding_id in adjudicated_invalid
+                and reported_by_id[finding_id]["severity"] in {"P0", "P1"}
+                for finding_id in reported_ids
+            ),
+            "criterion_coverage": _ratio(
+                len(criterion_ids & mandatory_criteria), len(mandatory_criteria)
+            ),
+            "evidence_completeness": _ratio(
+                len(complete_findings), len(detected_confirmed)
+            ),
+            "verdict_correct": (
+                review.get("verdict") == expected_verdict
+                if expected_verdict is not None
+                else None
+            ),
+        }
+        reviewer = review.get("reviewer")
+        model = reviewer.get("model") if isinstance(reviewer, dict) else None
+        if isinstance(model, str) and model:
+            model_detections.setdefault(model, set()).update(detected_confirmed)
+            model_runs.setdefault(model, []).append(reported_ids)
+
+    model_metrics: dict[str, dict[str, Any]] = {}
+    for model, runs in model_runs.items():
+        overlaps: list[float] = []
+        for left_index, left in enumerate(runs):
+            for right in runs[left_index + 1 :]:
+                union = left | right
+                overlaps.append(len(left & right) / len(union) if union else 1.0)
+        model_reviews = [
+            review
+            for review in reviews
+            if isinstance(review.get("reviewer"), dict)
+            and review["reviewer"].get("model") == model
+        ]
+        efficiency: dict[str, float | None] = {}
+        for field in ("duration_ms", "input_tokens", "output_tokens", "cost_usd"):
+            values = [
+                review["reviewer"][field]
+                for review in model_reviews
+                if review["reviewer"].get(field) is not None
+            ]
+            efficiency[field] = sum(values) / len(values) if values else None
+        other_models = set(model_detections) - {model}
+        other_detections = set().union(
+            *(model_detections[name] for name in other_models)
+        ) if other_models else set()
+        model_metrics[model] = {
+            "same_model_stability": sum(overlaps) / len(overlaps) if overlaps else None,
+            "unique_true_positives": len(
+                model_detections[model] & set(gold) - other_detections
+            ),
+            "efficiency": efficiency,
+        }
+    return {
+        "blocking_findings": len(blocking_confirmed),
+        "model_metrics": model_metrics,
+    }
+
+
+def _comparison_report(data: dict[str, Any]) -> str:
+    context = data["context"]
+    target = context["target"]
+    base = target.get("base") or target.get("head", "")
+    head = target.get("head", "")
+    target_label = f"{base[:12]}..{head[:12]}"
+    baseline = data["baseline"]
+    goal = data["goal"]
+    lines = [
+        f"# Review comparison: {context['context_ref']}",
+        "",
+        f"Shared context: `{context['context_ref']}`",
+        f"Target: `{target_label}`",
+        f"Baseline: `{context['baseline_ref']}` `{baseline['body_sha256']}`",
+        f"Task: `{goal.get('task_ref') or 'none'}`",
+        "Plan: `{} {} {}`".format(
+            goal.get("plan_id") or "none",
+            f"v{goal['plan_version']}" if goal.get("plan_version") else "",
+            goal.get("plan_hash") or "",
+        ),
+        "",
+        "| Review | Label | Model | Effort | Verdict | Handout | Canonical record |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for review in data["reviews"]:
+        reviewer = review.get("reviewer") or {}
+        missing = " (metadata missing)" if review["reviewer_metadata_missing"] else ""
+        row = (
+            "| {ref}{missing} | {label} | {model} | {effort} | {verdict} | "
+            "{handout} | {record} |"
+        ).format(
+            ref=review["review_ref"],
+            missing=missing,
+            label=reviewer.get("run_label") or "",
+            model=reviewer.get("model") or "",
+            effort=reviewer.get("reasoning_effort") or "",
+            verdict=review["verdict"],
+            handout=review.get("handout_path") or "not exported",
+            record=review["record_path"],
+        )
+        lines.append(row)
+    if data.get("adjudication_metrics") is not None:
+        lines.extend(["", "## Adjudication metrics", "", "```json"])
+        lines.append(
+            json.dumps(data["adjudication_metrics"], indent=2, sort_keys=True)
+        )
+        lines.append("```")
+    lines.extend(
+        [
+            "",
+            "This report compares recorded outputs for one shared input context. "
+            "Verdict agreement alone does not establish model quality.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _write_comparison_report(
+    project_root: Path, output: str, context_ref: str, report: str
+) -> Path:
+    requested = Path(output)
+    if not requested.is_absolute():
+        requested = project_root / requested
+    if requested.is_dir() or output.endswith("/"):
+        context_id = context_ref.split(":", 1)[-1]
+        requested = requested / f"review-comparison-{context_id}.md"
+    destination = requested.resolve()
+    if destination.exists():
+        if destination.is_file() and destination.read_text(encoding="utf-8") == report:
+            return destination
+        raise ReviewLedgerError(
+            f"comparison export collision: {destination} already exists with "
+            "different content"
+        )
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        atomic_create_text(destination, report)
+    except Exception as exc:
+        if destination.is_file() and destination.read_text(encoding="utf-8") == report:
+            return destination
+        raise ReviewLedgerError(
+            f"unable to write comparison report {destination}: {exc}"
+        ) from exc
+    return destination
+
+
+def _review_compare(args: argparse.Namespace) -> int:
+    store, root = _store(Path(args.repo))
+    context = store.context(args.context)
+    records_by_ref = {str(record["ref"]): record for record in store.list_reviews()}
+    selected_refs = args.review or [
+        ref
+        for ref, record in records_by_ref.items()
+        if record.get("context_ref") == args.context
+    ]
+    reviews: list[dict[str, Any]] = []
+    for review_ref in selected_refs:
+        record = records_by_ref.get(review_ref)
+        if record is None:
+            raise ReviewLedgerError(f"unknown review record: {review_ref}")
+        if record.get("context_ref") != args.context:
+            raise ReviewLedgerError(
+                f"cannot compare mixed contexts: {review_ref} uses "
+                f"{record.get('context_ref')}, requested {args.context}"
+            )
+        version = int(cast(int, record["latest_version"]))
+        metadata, _body, record_path = store.review_version(review_ref, version)
+        handout_path = _known_handout_path(root, record_path)
+        reviewer = metadata.get("reviewer")
+        reviews.append(
+            {
+                "review_ref": review_ref,
+                "version": version,
+                "context_ref": metadata["context_ref"],
+                "verdict": metadata["verdict"],
+                "reviewer": reviewer,
+                "reviewer_metadata_missing": not isinstance(reviewer, dict)
+                or not any(value is not None for value in reviewer.values()),
+                "handout_path": str(handout_path) if handout_path else None,
+                "record_path": str(record_path),
+                "baseline_sha256": metadata["baseline_sha256"],
+                "assessment": store.review_assessment(review_ref, version),
+            }
+        )
+
+    baseline = store.baseline(str(context["baseline_ref"]))
+    comparison_context = {
+        "context_ref": args.context,
+        "target": context["target"],
+        "baseline_ref": context["baseline_ref"],
+        "baseline_sha256": baseline["body_sha256"],
+        "goal": context["goal"],
+    }
+    data: dict[str, Any] = {
+        "shared_context": True,
+        "context": comparison_context,
+        "baseline": baseline,
+        "goal": context["goal"],
+        "reviews": reviews,
+        "adjudication_metrics": None,
+    }
+    if args.adjudication_file is not None:
+        adjudication = _load_adjudication(Path(args.adjudication_file))
+        data["adjudication_metrics"] = _comparison_metrics(reviews, adjudication)
+    report = _comparison_report(data)
+    if args.output is not None:
+        data["output_path"] = str(
+            _write_comparison_report(root, args.output, args.context, report)
+        )
+    human = (
+        f"Compared {len(reviews)} reviews for shared context {args.context}.\n"
+        + report
+    )
+    _emit(data, json_output=args.json, human=human)
     return 0
 
 
 def _review_list(args: argparse.Namespace) -> int:
-    store, _root = _store(Path(args.repo))
-    records = store.list_reviews()
+    store, root = _store(Path(args.repo))
+    records: list[dict[str, Any]] = []
+    for record in store.list_reviews():
+        if args.context is not None and record.get("context_ref") != args.context:
+            continue
+        reviewer = record.get("reviewer")
+        if args.model is not None and (
+            not isinstance(reviewer, dict) or reviewer.get("model") != args.model
+        ):
+            continue
+        if args.run_label is not None and (
+            not isinstance(reviewer, dict)
+            or reviewer.get("run_label") != args.run_label
+        ):
+            continue
+        review_ref = str(record["ref"])
+        version = int(cast(int, record["latest_version"]))
+        metadata, _body, record_path = store.review_version(review_ref, version)
+        enriched = dict(record)
+        enriched["review_ref"] = review_ref
+        enriched["verdict"] = metadata.get("verdict", "unknown")
+        enriched["reviewer"] = metadata.get("reviewer")
+        enriched["record_path"] = str(record_path)
+        handout_path = _known_handout_path(root, record_path)
+        enriched["handout_path"] = str(handout_path) if handout_path else None
+        records.append(enriched)
+
     if args.json:
         print(json.dumps(records, indent=2, sort_keys=True, ensure_ascii=False))
     else:
         for record in records:
-            latest = record.get("latest_version")
-            versions = record.get("versions", [])
-            verdict = versions[-1].get("verdict") if versions else "unknown"
-            print(f"{record.get('ref')} v{latest} {verdict}")
+            reviewer = record.get("reviewer")
+            identity = ""
+            if isinstance(reviewer, dict):
+                identity = " ".join(
+                    str(value)
+                    for value in (reviewer.get("run_label"), reviewer.get("model"))
+                    if value
+                )
+            suffix = f" {identity}" if identity else ""
+            print(
+                f"{record.get('review_ref')} v{record.get('latest_version')} "
+                f"{record.get('verdict', 'unknown')}{suffix}"
+            )
     return 0
 
 
@@ -565,6 +1151,32 @@ def _add_body(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--title")
 
 
+
+
+def _add_review_export_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--output", help="export handout to this file or directory")
+    group.add_argument(
+        "--no-export",
+        action="store_true",
+        help="persist the canonical record without a repository handout",
+    )
+def _add_review_metadata_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--run-label")
+    parser.add_argument("--reviewer-provider")
+    parser.add_argument("--reviewer-model")
+    parser.add_argument("--reviewer-effort")
+    parser.add_argument("--reviewer-harness")
+    parser.add_argument("--reviewer-session-id")
+    parser.add_argument("--reviewer-skill-sha256")
+    parser.add_argument("--reviewer-harness-version")
+    parser.add_argument("--reviewer-duration-ms", type=int)
+    parser.add_argument("--reviewer-input-tokens", type=int)
+    parser.add_argument("--reviewer-output-tokens", type=int)
+    parser.add_argument("--reviewer-cost-usd", type=float)
+    parser.add_argument("--assessment-file")
+
+
 def _add_baseline_record_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--request", required=True, help="baseline learning request")
     parser.add_argument(
@@ -689,6 +1301,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(review_create)
     review_create.add_argument("--context", required=True)
     _add_body(review_create)
+    _add_review_export_options(review_create)
+    _add_review_metadata_options(review_create)
     review_create.set_defaults(handler=_review_create)
 
     review_revise = review_sub.add_parser("revise", help="create a new review version")
@@ -705,9 +1319,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--base", help="optional revision diff base or explicit branch base"
     )
     review_revise.add_argument("--baseline", help="override the prior context baseline")
+    review_revise.add_argument(
+        "--clear-ref",
+        action="store_true",
+        help="intentionally remove all references from the revised context",
+    )
     _add_request(review_revise)
     _add_goal_source(review_revise)
     _add_body(review_revise)
+    _add_review_export_options(review_revise)
+    _add_review_metadata_options(review_revise)
     review_revise.set_defaults(handler=_review_revise)
 
     review_show = review_sub.add_parser("show", help="print one review document")
@@ -716,8 +1337,40 @@ def build_parser() -> argparse.ArgumentParser:
     review_show.add_argument("--version", type=int)
     review_show.set_defaults(handler=_review_show)
 
+
+    review_export = review_sub.add_parser(
+        "export", help="export a stored review handout"
+    )
+    _add_common(review_export)
+    review_export.add_argument("review")
+    review_export.add_argument("--version", type=int)
+    review_export.add_argument(
+        "--output", help="export handout to this file or directory"
+    )
+    review_export.set_defaults(handler=_review_export)
+    review_compare = review_sub.add_parser(
+        "compare", help="compare independent reviews of one context"
+    )
+    _add_common(review_compare)
+    review_compare.add_argument("--context", required=True)
+    review_compare.add_argument(
+        "--review",
+        action="append",
+        default=[],
+        help="review to include; repeat as needed",
+    )
+    review_compare.add_argument("--adjudication-file")
+    review_compare.add_argument(
+        "--output", help="write a Markdown comparison report"
+    )
+    review_compare.set_defaults(handler=_review_compare)
+
+
     review_list = review_sub.add_parser("list", help="list review records")
     _add_common(review_list)
+    review_list.add_argument("--context")
+    review_list.add_argument("--model")
+    review_list.add_argument("--run-label")
     review_list.set_defaults(handler=_review_list)
     return parser
 

@@ -111,8 +111,7 @@ reviewledger context create \
 Targets are mutually exclusive: `--revision`, `--range`, `--branch`, or `--worktree`. A two-dot range compares its resolved left and right commits. A three-dot range uses their merge base. Branch capture requires an explicit `--base`; do not guess a remote review base. A revision defaults to its first parent, and a worktree capture pins the current `HEAD` plus staged, unstaged, and untracked content.
 
 Inspect the context with `reviewledger context show <context-ref> --repo . --json`. The output contains normalized goal and target provenance, the default baseline source revision, references, and paths for derived patch, status, stat, and commit evidence. Read the pinned baseline, goal, and all relevant evidence. Use `git show <captured-head>:path/to/file.py` when the checkout differs from the target. For a worktree review, inspect the captured snapshot.
-
-For every acceptance criterion, record an assessment and evidence. Verify Taskledger todo claims independently. A todo marked `done` is not proof of implementation. After goal verification, perform a separate general code review of the full net diff.
+For every acceptance criterion, record an assessment and evidence. Verify Taskledger's accepted-plan requirements and current task-todo claims independently. The public integration exposes these as separate `plan-todo-*` and `todo-*` identifiers without a per-item link, so do not correlate them by matching text or IDs. A task todo marked `done` is not proof of implementation. After goal verification, perform a separate general code review of the full net diff.
 
 ## Review handouts
 
@@ -161,7 +160,62 @@ reviewledger review create \
   --json
 ```
 
-The body is persisted as authored, with final-newline normalization. JSON returns the review reference, version, pinned baseline, and `handout_path`. Review data and handouts are external by default. Report the verdict, task coverage, highest-severity findings, and handout path.
+The body is persisted as authored, with final-newline normalization. Review create and revise export byte-identical handouts by default. JSON keeps the repository delivery path (`handout_path`) separate from the canonical external record path (`record_path`). Use `--output <file-or-directory>` to choose delivery or `--no-export` to suppress it; `review export <review-ref> --version <n>` retries delivery later. Export collisions never overwrite unrelated files, and the persisted record remains available for retry.
+
+## Fixed-context and blind comparisons
+
+For independent model runs, create one context and reuse its `context_ref`. Before each review, inspect `reviewledger context show <context-ref> --repo . --json` and read the exact pinned baseline, goal, plan, references, and derived evidence paths shown there. Use the captured commit or snapshot paths, not a newly created context or whichever files happen to be checked out.
+
+Each independent run uses `review create`. `review revise` creates a new version of one logical review thread and is for longitudinal re-review, not an independent model run.
+
+```bash
+reviewledger review create \
+  --repo . \
+  --context <context-ref> \
+  --run-label luna-01 \
+  --reviewer-provider <provider> \
+  --reviewer-model <model-id> \
+  --reviewer-effort high \
+  --reviewer-harness <harness> \
+  --body-file /tmp/luna-review.md \
+  --verdict request-changes \
+  --no-export \
+  --json
+```
+
+Supply reviewer metadata when the harness knows it. Available options also include `--reviewer-session-id`, `--reviewer-skill-sha256`, `--reviewer-harness-version`, `--reviewer-duration-ms`, `--reviewer-input-tokens`, `--reviewer-output-tokens`, and `--reviewer-cost-usd`. Reviewledger does not guess model identity or cost data.
+
+For blind runs, do not show earlier reviews to later reviewers. `--no-export` keeps handouts out of the repository root; for strict blindness, also prevent reviewers from accessing prior canonical records through the shared data mount or use isolated sessions/workspaces. Export handouts only after all compared runs finish. `review list --context <context-ref> --model <model-id> --run-label <label>` filters independent runs. Compare latest versions of the selected reviews with:
+
+```bash
+reviewledger review compare \
+  --repo . \
+  --context <context-ref> \
+  --json
+
+reviewledger review compare \
+  --repo . \
+  --context <context-ref> \
+  --output ./review-comparison.md
+```
+
+The comparison reports that the input context is shared, along with target, baseline hash, task/plan provenance, reviewer metadata, verdicts, handout paths, and canonical record paths. It flags missing reviewer metadata and rejects explicitly selected reviews from a different context. A relative comparison output path is delivered under the project root. Verdict agreement alone does not establish model quality.
+
+Structured assessments are optional JSON supplied on `review create` or `review revise` with `--assessment-file`. They are validated and stored beside the canonical Markdown record, not inferred from Markdown. The document may contain `schema_version: 1` and `criteria`, `todos`, `findings`, and `validation` arrays. Criteria and todo assessments use `satisfied`, `not_satisfied`, `unclear`, or `not_assessed`; findings require a stable ID, severity (`P0` through `P3`), title, location, scenario, impact, and required correction; validation results are `passed`, `failed`, or `not_run`.
+
+```json
+{
+  "schema_version": 1,
+  "criteria": [{"id": "ac-0001", "assessment": "satisfied", "evidence": ["file.py:12"]}],
+  "todos": [{"id": "todo-0001", "claimed_status": "done", "assessment": "satisfied", "evidence": ["test_x"]}],
+  "findings": [{"id": "F001", "severity": "P1", "title": "Missing check", "location": "cli.py:12", "scenario": "Invalid input reaches the command.", "impact": "An invalid review is accepted.", "required_correction": "Reject invalid input.", "validation": ["test_invalid_input"]}],
+  "validation": [{"command": "pytest -q", "result": "passed"}]
+}
+```
+
+To compare against supplied adjudication data, use `review compare --adjudication-file <gold.json>`. The gold document has `schema_version: 1`, finding objects with `id`, `severity`, and `status` (`confirmed` or `invalid`), optional `mandatory_criteria` IDs, and optional `expected_verdict`. Metrics use only that adjudication and supplied assessment/metadata fields; Reviewledger does not create adjudications, parse Markdown, or invent cost/token data.
+
+Canonical contexts, baselines, reviews, assessment sidecars, and snapshots stay on resolved Ledgercore mounts. Repository-root Markdown files are delivery artifacts only. Do not create `.reviewledger`, move canonical data into Git, or edit `.gitignore` automatically.
 
 ## Corrections and re-review
 

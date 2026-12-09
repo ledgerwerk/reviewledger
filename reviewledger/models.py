@@ -8,7 +8,10 @@ from typing import Literal
 
 TargetKind = Literal["revision", "range", "branch", "worktree"]
 Verdict = Literal["accept", "request-changes", "blocked", "needs-review"]
-GoalSource = Literal["taskledger", "inline", "file", "none"]
+AssessmentStatus = Literal["satisfied", "not_satisfied", "unclear", "not_assessed"]
+ValidationResult = Literal["passed", "failed", "not_run"]
+FindingSeverity = Literal["P0", "P1", "P2", "P3"]
+GoalSource = Literal["taskledger", "inline", "file", "generic"]
 
 
 @dataclass(frozen=True)
@@ -22,10 +25,17 @@ class GoalCriterion:
 class GoalTodo:
     id: str
     text: str
+    mandatory: bool = False
+
+
+@dataclass(frozen=True)
+class GoalTaskTodo:
+    id: str
+    text: str
     claimed_status: str | None = None
     mandatory: bool = False
     claimed_evidence: tuple[str, ...] = ()
-
+    source_plan_id: str | None = None
 
 @dataclass(frozen=True)
 class GoalContract:
@@ -43,6 +53,67 @@ class GoalContract:
     plan_id: str | None = None
     plan_version: int | None = None
     plan_hash: str | None = None
+    task_todos: tuple[GoalTaskTodo, ...] = ()
+
+
+
+
+@dataclass(frozen=True)
+class ReviewerMetadata:
+    run_label: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    harness: str | None = None
+    session_id: str | None = None
+    skill_sha256: str | None = None
+    harness_version: str | None = None
+    duration_ms: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+
+
+@dataclass(frozen=True)
+class ReviewCriterionAssessment:
+    id: str
+    assessment: AssessmentStatus
+    evidence: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReviewTodoAssessment:
+    id: str
+    claimed_status: str
+    assessment: AssessmentStatus
+    evidence: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReviewFinding:
+    id: str
+    severity: FindingSeverity
+    title: str
+    location: str
+    scenario: str
+    impact: str
+    required_correction: str
+    validation: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReviewValidation:
+    command: str
+    result: ValidationResult
+
+
+@dataclass(frozen=True)
+class ReviewAssessment:
+    schema_version: int = 1
+    criteria: tuple[ReviewCriterionAssessment, ...] = ()
+    todos: tuple[ReviewTodoAssessment, ...] = ()
+    findings: tuple[ReviewFinding, ...] = ()
+    validation: tuple[ReviewValidation, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -21,7 +21,8 @@ def _task_payload(*, accepted_version: int | None = 3) -> dict[str, object]:
             "latest_plan_version": 4,
             "todos": [
                 {
-                    "id": "todo-1",
+                    "id": "todo-0001",
+                    "source_plan_id": "plan-0003",
                     "text": "Implement the requirement.",
                     "status": "done",
                     "mandatory": True,
@@ -29,6 +30,7 @@ def _task_payload(*, accepted_version: int | None = 3) -> dict[str, object]:
                 },
                 {
                     "id": "todo-extra",
+                    "source_plan_id": "plan-0003",
                     "text": "Additional implementation claim.",
                     "status": "open",
                     "mandatory": False,
@@ -55,12 +57,12 @@ def _plan_payload(version: int, status: str) -> dict[str, object]:
             ],
             "todos": [
                 {
-                    "id": "todo-1",
+                    "id": "plan-todo-0001",
                     "text": "Implement the requirement.",
                     "mandatory": True,
                 },
                 {
-                    "id": "todo-2",
+                    "id": "plan-todo-0002",
                     "text": "Add the optional behavior.",
                     "mandatory": False,
                 },
@@ -133,10 +135,14 @@ def test_task_goal_defaults_to_accepted_plan_and_captures_claims(
     assert goal.goal == "Implement plan 3."
     assert goal.criteria[0].mandatory is True
     assert goal.criteria[1].mandatory is False
-    assert goal.todos[0].claimed_status == "done"
-    assert goal.todos[0].claimed_evidence == ("test passed",)
-    assert goal.todos[1].claimed_status is None
-    assert goal.todos[2].id == "todo-extra"
+    assert goal.todos[0].id == "plan-todo-0001"
+    assert goal.todos[0].mandatory is True
+    assert goal.task_todos[0].id == "todo-0001"
+    assert goal.task_todos[0].claimed_status == "done"
+    assert goal.task_todos[0].claimed_evidence == ("test passed",)
+    assert goal.task_todos[0].source_plan_id == "plan-0003"
+    assert goal.task_todos[1].id == "todo-extra"
+    assert goal.task_todos[1].claimed_status == "open"
     assert goal.files == ("reviewledger/storage.py",)
     assert goal.test_commands == ("pytest tests/test_storage.py",)
     assert goal.expected_outputs == ("external review data",)

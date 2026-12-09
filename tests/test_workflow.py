@@ -22,6 +22,7 @@ from reviewledger.errors import (
     ReviewLedgerStorageError,
 )
 from reviewledger.git import capture_revision, capture_worktree
+from reviewledger.goals import generic_goal_contract
 from reviewledger.models import GitTarget
 from reviewledger.project import initialize_project, load_project_paths
 from reviewledger.storage import ArtifactStore
@@ -67,6 +68,7 @@ def test_revision_context_references_git_blobs_and_derives_patch(
     context_ref = store.create_context_from_capture(
         capture=capture_revision(git_repo, revision),
         request="Do the changes fulfill plan.md?",
+        goal=generic_goal_contract(),
         reference_files=[git_repo / "plan.md"],
     )
     bundle = store.context_bundle(context_ref)
@@ -99,6 +101,7 @@ def test_context_creation_requires_a_baseline_before_storing_capture(
         store.create_context_from_capture(
             capture=capture,
             request="Review without a learned baseline.",
+            goal=generic_goal_contract(),
         )
 
     assert not (paths.data_path / "changes").exists()
@@ -125,17 +128,19 @@ def test_context_pins_baseline_across_activation_changes(git_repo: Path) -> None
     default_context = store.create_context_from_capture(
         capture=capture,
         request="Use the active baseline.",
+        goal=generic_goal_contract(),
     )
     explicit_context = store.create_context_from_capture(
         capture=capture,
         request="Use a specifically selected baseline.",
+        goal=generic_goal_contract(),
         baseline_ref=second_ref,
     )
     store.activate_baseline(second_ref)
 
     pinned = store.context_bundle(default_context)
     explicitly_pinned = store.context_bundle(explicit_context)
-    assert pinned["context"]["schema_version"] == 3
+    assert pinned["context"]["schema_version"] == 5
     assert pinned["baseline_ref"] == first_ref
     assert pinned["paths"]["baseline"] == str(first_path)
     assert explicitly_pinned["baseline_ref"] == second_ref
@@ -153,6 +158,7 @@ def test_worktree_capture_uses_external_immutable_snapshot(git_repo: Path) -> No
     context_ref = store.create_context_from_capture(
         capture=capture,
         request="Review local changes.",
+        goal=generic_goal_contract(),
     )
     context = store.context(context_ref)
     snapshot_ref = context["worktree_snapshot_ref"]
@@ -189,7 +195,9 @@ def test_worktree_snapshot_hash_is_verified(git_repo: Path) -> None:
     (git_repo / "app.py").write_text("def value():\n    return 3\n", encoding="utf-8")
     store = seed_active_baseline(git_repo)
     context_ref = store.create_context_from_capture(
-        capture=capture_worktree(git_repo), request="Review local changes."
+        capture=capture_worktree(git_repo),
+        request="Review local changes.",
+        goal=generic_goal_contract(),
     )
     snapshot_ref = store.context(context_ref)["worktree_snapshot_ref"]
     snapshot_id = str(snapshot_ref).split(":", 1)[1]
@@ -208,6 +216,7 @@ def test_external_reference_snapshot_is_hashed(git_repo: Path, tmp_path: Path) -
     context_ref = store.create_context_from_capture(
         capture=capture_worktree(git_repo),
         request="Review the external policy reference.",
+        goal=generic_goal_contract(),
         reference_files=[external_reference],
     )
     descriptor = store.context(context_ref)["reference_descriptors"][0]
@@ -233,6 +242,7 @@ def test_review_revisions_are_append_only(git_repo: Path) -> None:
     context1 = store.create_context_from_capture(
         capture=capture,
         request="Can this be accepted?",
+        goal=generic_goal_contract(),
         reference_files=[git_repo / "plan.md"],
     )
     review_ref, version1, path1 = store.create_review(
@@ -244,6 +254,7 @@ def test_review_revisions_are_append_only(git_repo: Path) -> None:
     context2 = store.create_context(
         target=GitTarget(**first_context["target"]),
         request="Check only whether the implementation matches the first plan item.",
+        goal=generic_goal_contract(),
         reference_files=[git_repo / "plan.md"],
         repository_root=git_repo,
         worktree_snapshot_ref=first_context["worktree_snapshot_ref"],
@@ -264,11 +275,11 @@ def test_review_revisions_are_append_only(git_repo: Path) -> None:
     assert path1.is_file() and path2.is_file()
     metadata1, body1, _ = store.review_version(review_ref, version1)
     metadata2, body2, _ = store.review_version(review_ref, version2)
-    assert metadata1["schema_version"] == 3
-    assert metadata2["schema_version"] == 3
+    assert metadata1["schema_version"] == 4
+    assert metadata2["schema_version"] == 4
     assert metadata1["baseline_ref"] == store.context(context1)["baseline_ref"]
     assert metadata2["baseline_ref"] == store.context(context2)["baseline_ref"]
-    assert metadata1["goal"]["source"] == "none"
+    assert metadata1["goal"]["source"] == "generic"
     assert metadata1["review_focus"] == "Can this be accepted?"
     assert (
         metadata1["baseline_sha256"]
@@ -418,3 +429,91 @@ def test_initialize_preserves_existing_review_data(git_repo: Path) -> None:
     assert reopened.active_baseline_ref() == baseline_ref
     assert reopened.baseline(baseline_ref)["ref"] == baseline_ref
     assert not (paths.data_path / "store.json").exists()
+
+
+@pytest.mark.parametrize("edit_state", ["unstaged", "staged", "staged-plus-unstaged"])
+def test_worktree_reference_snapshots_current_tracked_bytes(
+    git_repo: Path, edit_state: str
+) -> None:
+    initialize_project(git_repo)
+    store = seed_active_baseline(git_repo)
+    reference = git_repo / "plan.md"
+    reference.write_bytes(b"staged policy bytes\n")
+    if edit_state in {"staged", "staged-plus-unstaged"}:
+        git(git_repo, "add", "plan.md")
+    if edit_state == "staged-plus-unstaged":
+        reference.write_bytes(b"latest unstaged policy bytes\n")
+    expected = reference.read_bytes()
+
+    context_ref = store.create_context_from_capture(
+        capture=capture_worktree(git_repo),
+        request="Use the current worktree reference.",
+        goal=generic_goal_contract(),
+        reference_files=[reference],
+    )
+    descriptor = store.context(context_ref)["reference_descriptors"][0]
+
+    assert descriptor["kind"] == "snapshot"
+    snapshot_path = store.root / str(descriptor["snapshot_path"])
+    assert snapshot_path.read_bytes() == expected
+
+
+def test_unchanged_worktree_reference_keeps_git_blob_provenance(
+    git_repo: Path,
+) -> None:
+    initialize_project(git_repo)
+    store = seed_active_baseline(git_repo)
+    reference = git_repo / "plan.md"
+    head = git(git_repo, "rev-parse", "HEAD")
+
+    context_ref = store.create_context_from_capture(
+        capture=capture_worktree(git_repo),
+        request="Use the unchanged tracked reference.",
+        goal=generic_goal_contract(),
+        reference_files=[reference],
+    )
+    descriptor = store.context(context_ref)["reference_descriptors"][0]
+    materialized = Path(store.context_bundle(context_ref)["paths"]["references"][0])
+
+    assert descriptor["kind"] == "git-blob"
+    assert descriptor["commit"] == head
+    assert materialized.read_bytes() == reference.read_bytes()
+
+
+def test_untracked_worktree_reference_is_snapshotted(git_repo: Path) -> None:
+    initialize_project(git_repo)
+    store = seed_active_baseline(git_repo)
+    reference = git_repo / "new-policy.md"
+    reference.write_bytes(b"untracked policy\n")
+
+    context_ref = store.create_context_from_capture(
+        capture=capture_worktree(git_repo),
+        request="Use the untracked reference.",
+        goal=generic_goal_contract(),
+        reference_files=[reference],
+    )
+    descriptor = store.context(context_ref)["reference_descriptors"][0]
+
+    assert descriptor["kind"] == "snapshot"
+    snapshot_path = store.root / str(descriptor["snapshot_path"])
+    assert snapshot_path.read_bytes() == reference.read_bytes()
+
+
+def test_generated_review_handouts_are_excluded_precisely(git_repo: Path) -> None:
+    initialize_project(git_repo)
+    store = seed_active_baseline(git_repo)
+    generated = git_repo / "review-0001-v0001.md"
+    unrelated = git_repo / "review-notes.md"
+    nested = git_repo / "nested" / generated.name
+    generated.write_text("generated handout", encoding="utf-8")
+    unrelated.write_text("user review notes", encoding="utf-8")
+    nested.parent.mkdir()
+    nested.write_text("user nested document", encoding="utf-8")
+
+    capture = capture_worktree(git_repo, exclude_paths=(store.root,))
+    captured_paths = {item.relative_path for item in capture.untracked_files}
+
+    assert "review-0001-v0001.md" not in captured_paths
+    assert "?? review-0001-v0001.md" not in capture.status
+    assert "review-notes.md" in captured_paths
+    assert "nested/review-0001-v0001.md" in captured_paths

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -13,9 +14,10 @@ from reviewledger.baseline import (
 )
 from reviewledger.cli import main
 from reviewledger.errors import ReviewLedgerStorageError
-from reviewledger.git import repository_head
+from reviewledger.git import capture_worktree, repository_head
+from reviewledger.goals import generic_goal_contract
 from reviewledger.project import initialize_project
-from reviewledger.storage import ArtifactStore
+from reviewledger.storage import ArtifactStore, _canonical_markdown_body
 
 from .conftest import git
 
@@ -241,3 +243,47 @@ def test_baseline_rejects_sources_added_after_policy_revision(git_repo: Path) ->
             repository_root=git_repo,
             repository_head=source_revision,
         )
+
+
+@pytest.mark.parametrize("ending", ["single", "none", "multiple", "crlf", "cr"])
+def test_baseline_hash_matches_canonical_persisted_body(
+    git_repo: Path, ending: str
+) -> None:
+    paths = initialize_project(git_repo)
+    store = ArtifactStore(paths.data_path)
+    body = baseline_template()
+    if ending == "none":
+        body = body.rstrip("\n")
+    elif ending == "multiple":
+        body = body.rstrip("\n") + "\n\n\n"
+    elif ending == "crlf":
+        body = body.replace("\n", "\r\n")
+    elif ending == "cr":
+        body = body.replace("\n", "\r")
+
+    reference = store.create_baseline(
+        request="Normalize authored Markdown before hashing.",
+        source_files=[],
+        body=body,
+        repository_root=git_repo,
+        repository_head=repository_head(git_repo),
+    )
+    metadata = store.baseline(reference)
+    path = Path(store.baseline_bundle(reference)["path"])
+    _document_metadata, persisted_body = read_front_matter_document(path)
+    expected_body = body.replace("\r\n", "\n").replace("\r", "\n")
+    expected_body = expected_body.rstrip("\n") + "\n"
+
+    assert persisted_body == expected_body
+    assert metadata["body_sha256"] == hashlib.sha256(
+        persisted_body.encode("utf-8")
+    ).hexdigest()
+    assert _canonical_markdown_body("") == ""
+
+    store.activate_baseline(reference)
+    context_ref = store.create_context_from_capture(
+        capture=capture_worktree(git_repo),
+        request="Reuse the normalized baseline.",
+        goal=generic_goal_contract(),
+    )
+    assert store.context(context_ref)["baseline_ref"] == reference

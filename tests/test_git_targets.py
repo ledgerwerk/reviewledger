@@ -160,6 +160,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
                 f"{initial}..HEAD",
                 "--request",
                 "Review the explicit commit range.",
+                "--generic",
                 "--json",
             ]
         )
@@ -172,7 +173,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     range_metadata = json.loads(
         Path(range_context["paths"]["context"]).read_text(encoding="utf-8")
     )
-    assert range_metadata["schema_version"] == 3
+    assert range_metadata["schema_version"] == 5
     range_target = range_metadata["target"]
     assert range_target["selector"] == f"{initial}..HEAD"
     assert range_target["base"] == initial
@@ -206,6 +207,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
                 base_ref,
                 "--request",
                 "Review the feature branch.",
+                "--generic",
                 "--json",
             ]
         )
@@ -219,7 +221,7 @@ def test_context_cli_captures_ranges_and_branches(git_repo: Path, capsys) -> Non
     branch_metadata = json.loads(
         Path(branch_context["paths"]["context"]).read_text(encoding="utf-8")
     )
-    assert branch_metadata["schema_version"] == 3
+    assert branch_metadata["schema_version"] == 5
     branch_target = branch_metadata["target"]
     assert branch_target["selector"] == "feature"
     assert branch_target["base_ref"] == base_ref

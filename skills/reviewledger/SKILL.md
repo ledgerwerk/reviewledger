@@ -109,7 +109,7 @@ Read `reviewledger context show <context-ref> --repo . --json` and inspect:
 
 1. the full pinned baseline and its source provenance;
 2. the exact request and normalized goal;
-3. the Taskledger task, selected accepted plan, criteria, plan hash, and todo claims when present;
+3. Task and selected accepted-plan provenance. Treat accepted-plan todo requirements and current Taskledger task-todo claims as separate concepts unless the public API supplies an explicit per-item relationship. The installed API exposes `plan-todo-*` and `todo-*` identifiers separately, plus plan-level `source_plan_id`; do not correlate them by matching text or IDs.
 4. the captured target base and head;
 5. every supplied reference and its Git descriptor or snapshot;
 6. the derived `patch`, `status`, `stat`, and `commits` evidence paths.
@@ -120,7 +120,7 @@ The net patch is the primary change input. Use the commit list for scope, hygien
 
 For every acceptance criterion, record a status and concrete evidence. Use `satisfied`, `not satisfied`, `blocked`, or `not applicable` with a reason. Check that expected outputs and required tests exist and that claimed validation actually ran.
 
-For each Taskledger todo, distinguish the stored claim from your assessment. A todo marked `done` can still be unsatisfied. Inspect the relevant implementation and tests, and record file, symbol, test, or command evidence. Do not modify Taskledger as part of the review.
+For each accepted-plan requirement and each current Taskledger task todo, verify behavior and evidence independently. A `done` claim is not proof of implementation. Do not match the two lists by text or ID when Taskledger exposes no explicit per-item relationship.
 
 After goal verification, review the complete net diff independently for correctness, regressions, security, permissions, data integrity, compatibility required by policy, concurrency, failure recovery, maintainability, tests, packaging, and documentation. Do this even when every criterion is satisfied. Do not let the goal narrow the general code review.
 
@@ -189,7 +189,7 @@ reviewledger review create \
   --json
 ```
 
-Handouts and durable review data are stored externally by default. The command returns the review version, pinned baseline, and `handout_path`. Report that path and task coverage to the user.
+Canonical review data is stored on the resolved external Ledgercore mount. A byte-identical Markdown handout is exported to the project root by default. JSON keeps `record_path` (canonical record) separate from `handout_path` (delivery). Use `--no-export` for blind runs, `--output` to choose delivery, or `review export <review-ref> --version <n>` to export later. Report the verdict, task coverage, highest-severity findings, and handout path.
 
 ### 7. Re-review without losing provenance
 
@@ -205,3 +205,106 @@ reviewledger review revise <review-ref> \
 ```
 
 For a branch, include its explicit base. Never overwrite or silently replace an earlier handout.
+
+
+## Fixed-context independent comparisons
+
+For model comparisons, resolve the target, baseline, goal, references, and evidence once. Inspect `reviewledger context show <context-ref> --repo . --json`; read the exact pinned baseline, goal, reference snapshots or Git objects, and derived evidence paths shown there. Later reviewers must consume those same inputs. Do not create a replacement context for each model.
+
+Each independent run uses `review create` on the shared context. `review revise` creates a new version of one review thread, not a separate model run.
+
+```bash
+reviewledger review create \
+  --repo . \
+  --context <context-ref> \
+  --run-label luna-01 \
+  --reviewer-provider <provider> \
+  --reviewer-model <model-id> \
+  --reviewer-effort high \
+  --reviewer-harness <harness> \
+  --body-file /tmp/luna-review.md \
+  --verdict request-changes \
+  --no-export \
+  --json
+```
+
+Record only harness-supplied values. Optional fields include reviewer session ID, skill SHA-256, harness version, duration, input/output token counts, and cost. The CLI flags are `--reviewer-session-id`, `--reviewer-skill-sha256`, `--reviewer-harness-version`, `--reviewer-duration-ms`, `--reviewer-input-tokens`, `--reviewer-output-tokens`, and `--reviewer-cost-usd`.
+
+Keep runs blind. Do not expose an earlier model's handout or findings to later reviewers. `--no-export` keeps handouts out of the repository root; for strict blindness, also prevent reviewers from accessing prior canonical records through the shared data mount or use isolated sessions/workspaces. Export chosen handouts only after every run is complete.
+
+```bash
+reviewledger review list \
+  --repo . \
+  --context <context-ref> \
+  --model <model-id> \
+  --run-label luna-01
+
+reviewledger review compare \
+  --repo . \
+  --context <context-ref> \
+  --output ./review-comparison.md
+```
+
+Comparison uses the latest version of each selected review. It reports the shared context, target, baseline hash, task/plan provenance, reviewer fields, verdicts, handout paths, and canonical record paths. Missing reviewer metadata is flagged. Explicitly selected reviews from another context are rejected. A relative report path is delivered under the project root. Verdict agreement alone does not establish model quality.
+
+### Optional structured assessments
+
+Pass `--assessment-file <json>` to `review create` or `review revise` when the reviewer can supply structured results. The JSON is validated and persisted beside the canonical Markdown version. Never reconstruct assessment data from Markdown. The schema contains `schema_version: 1` and optional arrays named `criteria`, `todos`, `findings`, and `validation`. Criteria and todo assessments use `satisfied`, `not_satisfied`, `unclear`, or `not_assessed`. Findings require an ID, severity (`P0` through `P3`), title, location, scenario, impact, and required correction. Validation results use `passed`, `failed`, or `not_run`.
+
+Example assessment:
+
+```json
+{
+  "schema_version": 1,
+  "criteria": [
+    {"id": "ac-0001", "assessment": "satisfied", "evidence": ["file.py:12", "test_x"]}
+  ],
+  "todos": [
+    {"id": "todo-0001", "claimed_status": "done", "assessment": "satisfied", "evidence": ["test_x"]}
+  ],
+  "findings": [
+    {
+      "id": "F001",
+      "severity": "P1",
+      "title": "Missing validation",
+      "location": "reviewledger/cli.py:12",
+      "scenario": "Invalid input reaches the command.",
+      "impact": "The command accepts an invalid review.",
+      "required_correction": "Reject invalid input.",
+      "validation": ["test_invalid_input"]
+    }
+  ],
+  "validation": [{"command": "pytest -q", "result": "passed"}]
+}
+```
+
+To score against an adjudicated reference, supply it explicitly:
+
+```bash
+reviewledger review compare \
+  --repo . \
+  --context <context-ref> \
+  --adjudication-file /path/to/adjudication.json \
+  --output ./review-comparison.md \
+  --json
+```
+
+The adjudication document has `schema_version: 1`, `findings` entries containing `id`, `severity` and `status` (`confirmed` or `invalid`), optional `mandatory_criteria` IDs, and optional `expected_verdict`. For example:
+
+```json
+{
+  "schema_version": 1,
+  "findings": [
+    {"id": "F001", "severity": "P1", "status": "confirmed"},
+    {"id": "F002", "severity": "P1", "status": "invalid"}
+  ],
+  "mandatory_criteria": ["ac-0001"],
+  "expected_verdict": "request-changes"
+}
+```
+
+Metrics include blocking recall, reported P0/P1 findings adjudicated invalid, mandatory criterion coverage, evidence completeness, verdict correctness, repeated-run finding-ID overlap per model, unique confirmed findings, and averages of harness-supplied duration/token/cost fields. Undefined ratios are null. Reviewledger does not create adjudications, infer findings from prose, invent resource measurements, or declare a model sufficient automatically.
+
+Plan requirements and Taskledger task-todo claims are separate values in the pinned goal when the public API has no explicit per-item link. In the installed API their namespaces are `plan-todo-*` and `todo-*`; a plan-level `source_plan_id` does not identify a specific todo. Verify each independently.
+
+Canonical contexts, baselines, review records, assessment sidecars, and snapshots stay on resolved Ledgercore mounts. Repository-root Markdown handouts and comparison reports are delivery artifacts; do not create `.reviewledger`, move canonical data into Git, or edit `.gitignore` automatically.

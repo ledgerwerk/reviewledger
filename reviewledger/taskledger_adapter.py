@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from reviewledger.errors import ReviewLedgerError
-from reviewledger.models import GoalContract, GoalCriterion, GoalTodo
+from reviewledger.models import GoalContract, GoalCriterion, GoalTaskTodo, GoalTodo
 
 
 def _load_taskledger_api() -> tuple[Any, Any]:
@@ -182,50 +182,33 @@ def resolve_task_goal(
         )
         for item in _items(plan.get("criteria"), "acceptance criteria")
     )
-    current_todos = {
-        _required_text(item, "id", "task todo"): item
-        for item in _items(task.get("todos"), "task todos")
-    }
     planned_todos = _items(plan.get("todos"), "plan todos")
-    todos: list[GoalTodo] = []
-    planned_ids: set[str] = set()
-    for item in planned_todos:
-        todo_id = _required_text(item, "id", "plan todo")
-        planned_ids.add(todo_id)
-        claim = current_todos.get(todo_id)
-        todos.append(
-            GoalTodo(
-                id=todo_id,
-                text=_required_text(item, "text", "plan todo"),
-                claimed_status=_claimed_status(claim) if claim is not None else None,
-                mandatory=bool(item.get("mandatory", False)),
-                claimed_evidence=(
-                    _string_tuple(claim.get("evidence"), "todo evidence")
-                    if claim is not None
-                    else ()
-                ),
-            )
+    todos = tuple(
+        GoalTodo(
+            id=_required_text(item, "id", "plan todo"),
+            text=_required_text(item, "text", "plan todo"),
+            mandatory=bool(item.get("mandatory", False)),
         )
-    for todo_id, claim in current_todos.items():
-        if todo_id not in planned_ids:
-            todos.append(
-                GoalTodo(
-                    id=todo_id,
-                    text=_required_text(claim, "text", "task todo"),
-                    claimed_status=_claimed_status(claim),
-                    mandatory=bool(claim.get("mandatory", False)),
-                    claimed_evidence=_string_tuple(
-                        claim.get("evidence"), "todo evidence"
-                    ),
-                )
-            )
-
+        for item in planned_todos
+    )
+    task_todos = tuple(
+        GoalTaskTodo(
+            id=_required_text(item, "id", "task todo"),
+            text=_required_text(item, "text", "task todo"),
+            claimed_status=_claimed_status(item),
+            mandatory=bool(item.get("mandatory", False)),
+            claimed_evidence=_string_tuple(item.get("evidence"), "todo evidence"),
+            source_plan_id=_optional_text(item, "source_plan_id"),
+        )
+        for item in _items(task.get("todos"), "task todos")
+    )
     return GoalContract(
         source="taskledger",
         title=_required_text(task, "title", "task"),
         goal=_optional_text(plan, "goal"),
         criteria=criteria,
         todos=tuple(todos),
+        task_todos=task_todos,
         files=_string_tuple(plan.get("files"), "plan files"),
         test_commands=_string_tuple(plan.get("test_commands"), "test commands"),
         expected_outputs=_string_tuple(

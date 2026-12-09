@@ -11,6 +11,7 @@ from reviewledger.models import (
     GoalContract,
     GoalCriterion,
     GoalSource,
+    GoalTaskTodo,
     GoalTodo,
 )
 
@@ -31,9 +32,9 @@ def _text_contract(source: GoalSource, text: str) -> GoalContract:
     )
 
 
-def no_goal_contract() -> GoalContract:
+def generic_goal_contract() -> GoalContract:
     return GoalContract(
-        source="none",
+        source="generic",
         title=None,
         goal=None,
         criteria=(),
@@ -53,6 +54,8 @@ def resolve_goal_contract(
     selected = sum((inline is not None, goal_file is not None, generic))
     if selected > 1:
         raise ReviewLedgerError("choose only one of --goal, --goal-file, or --generic")
+    if selected == 0:
+        raise ReviewLedgerError("choose one of --goal, --goal-file, or --generic")
     if inline is not None:
         return _text_contract("inline", inline)
     if goal_file is not None:
@@ -62,7 +65,7 @@ def resolve_goal_contract(
         except (OSError, UnicodeError) as exc:
             raise ReviewLedgerError(f"unable to read goal file {path}: {exc}") from exc
         return _text_contract("file", text)
-    return no_goal_contract()
+    return generic_goal_contract()
 
 
 def serialize_goal_contract(goal: GoalContract) -> dict[str, object]:
@@ -78,11 +81,20 @@ def serialize_goal_contract(goal: GoalContract) -> dict[str, object]:
             {
                 "id": item.id,
                 "text": item.text,
+                "mandatory": item.mandatory,
+            }
+            for item in goal.todos
+        ],
+        "task_todos": [
+            {
+                "id": item.id,
+                "text": item.text,
                 "claimed_status": item.claimed_status,
                 "mandatory": item.mandatory,
                 "claimed_evidence": list(item.claimed_evidence),
+                "source_plan_id": item.source_plan_id,
             }
-            for item in goal.todos
+            for item in goal.task_todos
         ],
         "files": list(goal.files),
         "test_commands": list(goal.test_commands),
@@ -99,6 +111,7 @@ def serialize_goal_contract(goal: GoalContract) -> dict[str, object]:
 def deserialize_goal_contract(value: Mapping[str, object]) -> GoalContract:
     criteria = cast(list[dict[str, object]], value["criteria"])
     todos = cast(list[dict[str, object]], value["todos"])
+    task_todos = cast(list[dict[str, object]], value["task_todos"])
     return GoalContract(
         source=cast(GoalSource, value["source"]),
         title=cast(str | None, value["title"]),
@@ -115,11 +128,20 @@ def deserialize_goal_contract(value: Mapping[str, object]) -> GoalContract:
             GoalTodo(
                 id=str(item["id"]),
                 text=str(item["text"]),
+                mandatory=bool(item["mandatory"]),
+            )
+            for item in todos
+        ),
+        task_todos=tuple(
+            GoalTaskTodo(
+                id=str(item["id"]),
+                text=str(item["text"]),
                 claimed_status=cast(str | None, item["claimed_status"]),
                 mandatory=bool(item["mandatory"]),
                 claimed_evidence=tuple(cast(list[str], item["claimed_evidence"])),
+                source_plan_id=cast(str | None, item["source_plan_id"]),
             )
-            for item in todos
+            for item in task_todos
         ),
         files=tuple(cast(list[str], value["files"])),
         test_commands=tuple(cast(list[str], value["test_commands"])),

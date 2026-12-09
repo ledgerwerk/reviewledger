@@ -31,6 +31,7 @@ def test_cli_context_and_review(git_repo: Path, capsys) -> None:
                 baseline_ref,
                 "--request",
                 "Review the changes against plan.md.",
+                "--generic",
                 "--ref",
                 "plan.md",
                 "--json",
@@ -65,8 +66,12 @@ def test_cli_context_and_review(git_repo: Path, capsys) -> None:
     )
     review_result = json.loads(capsys.readouterr().out)
     assert review_result["review_ref"] == "rv:review-0001"
-    assert Path(review_result["path"]).is_file()
-    assert review_result["handout_path"] == review_result["path"]
+    record_path = Path(review_result["record_path"])
+    handout_path = Path(review_result["handout_path"])
+    assert record_path.is_file()
+    assert handout_path == git_repo / record_path.name
+    assert handout_path.read_bytes() == record_path.read_bytes()
+    assert "path" not in review_result
     assert review_result["baseline_ref"] == context_result["baseline_ref"]
     handout = Path(review_result["handout_path"]).read_text(encoding="utf-8")
     assert "## Decision" in handout
@@ -145,9 +150,12 @@ def test_cli_revise_creates_second_document(
         == "Implement the pinned review goal."
     )
     assert result["version"] == 2
-    assert result["handout_path"] == result["path"]
+    assert (
+        Path(result["handout_path"]).read_bytes()
+        == Path(result["record_path"]).read_bytes()
+    )
     assert result["baseline_ref"] == context_result["baseline_ref"]
-    assert Path(result["path"]).name.endswith("v0002.md")
+    assert Path(result["record_path"]).name.endswith("v0002.md")
 
 
 def test_init_accepts_storage_options() -> None:
@@ -492,3 +500,479 @@ def test_context_task_options_resolve_and_persist_task_goal(
     }
     assert context["goal"]["source"] == "taskledger"
     assert context["goal"]["plan_hash"] == "sha256:accepted-plan"
+
+
+
+def test_review_revise_reuses_or_clears_pinned_references(
+    git_repo: Path, capsys
+) -> None:
+    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
+    capsys.readouterr()
+    store = seed_active_baseline(git_repo)
+
+    assert main(
+        [
+            "context",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--revision",
+            "HEAD",
+            "--goal",
+            "Review the pinned implementation.",
+            "--request",
+            "Initial context.",
+            "--ref",
+            "plan.md",
+            "--json",
+        ]
+    ) == 0
+    initial_context = json.loads(capsys.readouterr().out)
+    initial_descriptors = initial_context["reference_descriptors"]
+    assert initial_descriptors
+
+    assert main(
+        [
+            "review",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--context",
+            initial_context["context_ref"],
+            "--verdict",
+            "accept",
+            "--body",
+            "## Decision\n\nInitial review.",
+            "--json",
+        ]
+    ) == 0
+    review_ref = json.loads(capsys.readouterr().out)["review_ref"]
+    (git_repo / "plan.md").write_text("Changed workspace policy.\n", encoding="utf-8")
+
+    assert main(
+        [
+            "review",
+            "revise",
+            "--repo",
+            str(git_repo),
+            review_ref,
+            "--verdict",
+            "request-changes",
+            "--body",
+            "## Decision\n\nRe-review.",
+            "--json",
+        ]
+    ) == 0
+    reused = json.loads(capsys.readouterr().out)
+    reused_context = store.context(reused["context_ref"])
+    reused_reference = Path(
+        store.context_bundle(reused["context_ref"])["paths"]["references"][0]
+    )
+    assert reused_context["reference_descriptors"] == initial_descriptors
+    assert reused_reference.read_bytes() == (
+        b"# Plan\n\n- Change value to 2.\n- Add a regression test.\n"
+    )
+
+    assert main(
+        [
+            "review",
+            "revise",
+            "--repo",
+            str(git_repo),
+            review_ref,
+            "--verdict",
+            "accept",
+            "--body",
+            "## Decision\n\nReferences intentionally cleared.",
+            "--clear-ref",
+            "--json",
+        ]
+    ) == 0
+    cleared = json.loads(capsys.readouterr().out)
+    assert store.context(cleared["context_ref"])["reference_descriptors"] == []
+
+
+
+def test_context_create_requires_an_explicit_goal_source(
+    git_repo: Path, capsys
+) -> None:
+    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
+    capsys.readouterr()
+    seed_active_baseline(git_repo)
+
+    result = main(
+        [
+            "context",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--worktree",
+            "--request",
+            "Review without selecting a goal mode.",
+            "--json",
+        ]
+    )
+
+    assert result == 2
+    assert "choose one of --goal, --goal-file, or --generic" in capsys.readouterr().err
+
+
+
+def _create_export_test_context(git_repo: Path, capsys) -> str:
+    assert main(["init", "--repo", str(git_repo), "--json"]) == 0
+    capsys.readouterr()
+    seed_active_baseline(git_repo)
+    assert main(
+        [
+            "context",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--revision",
+            "HEAD",
+            "--generic",
+            "--request",
+            "Export test context.",
+            "--json",
+        ]
+    ) == 0
+    return json.loads(capsys.readouterr().out)["context_ref"]
+
+
+def test_review_export_modes_and_existing_record_export(
+    git_repo: Path, tmp_path: Path, capsys
+) -> None:
+    context_ref = _create_export_test_context(git_repo, capsys)
+    seed_active_baseline(git_repo)
+    assert main(
+        [
+            "review",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context_ref,
+            "--verdict",
+            "accept",
+            "--body",
+            "## Decision\n\nPersist without delivery.",
+            "--no-export",
+            "--json",
+        ]
+    ) == 0
+    suppressed = json.loads(capsys.readouterr().out)
+    record_path = Path(suppressed["record_path"])
+    assert suppressed["handout_path"] is None
+    assert record_path.is_file()
+    assert not (git_repo / record_path.name).exists()
+
+    output_dir = tmp_path / "handouts"
+    output_dir.mkdir()
+    assert main(
+        [
+            "review",
+            "export",
+            "--repo",
+            str(git_repo),
+            suppressed["review_ref"],
+            "--version",
+            "1",
+            "--output",
+            str(output_dir),
+            "--json",
+        ]
+    ) == 0
+    exported = json.loads(capsys.readouterr().out)
+    handout_path = Path(exported["handout_path"])
+    assert handout_path == output_dir / record_path.name
+    assert handout_path.read_bytes() == record_path.read_bytes()
+
+    assert main(
+        [
+            "review",
+            "export",
+            "--repo",
+            str(git_repo),
+            suppressed["review_ref"],
+            "--version",
+            "1",
+            "--output",
+            str(handout_path),
+            "--json",
+        ]
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["handout_path"] == str(handout_path)
+
+    custom_path = tmp_path / "custom-review-name.md"
+    assert main(
+        [
+            "review",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context_ref,
+            "--verdict",
+            "request-changes",
+            "--body",
+            "## Decision\n\nCustom delivery path.",
+            "--output",
+            str(custom_path),
+            "--json",
+        ]
+    ) == 0
+    custom = json.loads(capsys.readouterr().out)
+    assert custom["handout_path"] == str(custom_path)
+    assert Path(custom["record_path"]).read_bytes() == custom_path.read_bytes()
+
+
+def test_review_export_collision_keeps_record_retryable(
+    git_repo: Path, tmp_path: Path, capsys
+) -> None:
+    context_ref = _create_export_test_context(git_repo, capsys)
+    store = seed_active_baseline(git_repo)
+    collision_path = git_repo / "review-0001-v0001.md"
+    collision_path.write_text("unrelated existing document", encoding="utf-8")
+
+    assert main(
+        [
+            "review",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context_ref,
+            "--verdict",
+            "accept",
+            "--body",
+            "## Decision\n\nCanonical result.",
+            "--json",
+        ]
+    ) == 2
+    error = capsys.readouterr().err
+    record = store.list_reviews()[0]
+    review_ref = str(record["ref"])
+    _metadata, _body, record_path = store.review_version(review_ref)
+    assert review_ref in error
+    assert str(record_path) in error
+    assert "review export" in error
+
+    retry_path = tmp_path / "retry.md"
+    assert main(
+        [
+            "review",
+            "export",
+            "--repo",
+            str(git_repo),
+            review_ref,
+            "--output",
+            str(retry_path),
+            "--json",
+        ]
+    ) == 0
+    assert retry_path.read_bytes() == record_path.read_bytes()
+
+
+
+def test_review_compare_filters_provenance_metrics_and_mixed_context_rejection(
+    git_repo: Path, tmp_path: Path, capsys
+) -> None:
+    context_ref = _create_export_test_context(git_repo, capsys)
+    assessment_path = tmp_path / "assessment.json"
+    assessment_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "criteria": [
+                    {"id": "ac-0001", "assessment": "satisfied", "evidence": ["test"]}
+                ],
+                "findings": [
+                    {
+                        "id": "F-001",
+                        "severity": "P1",
+                        "title": "Missing check",
+                        "location": "reviewledger/cli.py:10",
+                        "scenario": "Invalid input reaches the command.",
+                        "impact": "The command accepts an invalid review.",
+                        "required_correction": "Reject invalid input.",
+                        "validation": ["test_invalid_input"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def create_review(
+        context: str,
+        label: str,
+        model: str,
+        *,
+        assessment: bool = False,
+        efficiency: bool = False,
+    ) -> dict[str, object]:
+        command = [
+            "review",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context,
+            "--verdict",
+            "request-changes",
+            "--body",
+            "## Decision\n\nReview result.",
+            "--run-label",
+            label,
+            "--reviewer-model",
+            model,
+            "--reviewer-effort",
+            "high",
+            "--json",
+        ]
+        if assessment:
+            command.extend(["--assessment-file", str(assessment_path)])
+        if efficiency:
+            command.extend(
+                [
+                    "--reviewer-duration-ms",
+                    "1000",
+                    "--reviewer-input-tokens",
+                    "500",
+                    "--reviewer-output-tokens",
+                    "100",
+                    "--reviewer-cost-usd",
+                    "0.02",
+                ]
+            )
+        assert main(command) == 0
+        return json.loads(capsys.readouterr().out)
+
+    first = create_review(
+        context_ref, "run-a", "model-a", assessment=True, efficiency=True
+    )
+    create_review(context_ref, "run-b", "model-b")
+    create_review(
+        context_ref, "run-a-2", "model-a", assessment=True, efficiency=True
+    )
+
+    assert main(["review", "list", "--repo", str(git_repo)]) == 0
+    human_list = capsys.readouterr().out
+    assert "request-changes" in human_list
+    assert "run-a model-a" in human_list
+
+    assert main(
+        [
+            "review",
+            "list",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context_ref,
+            "--model",
+            "model-a",
+            "--run-label",
+            "run-a",
+            "--json",
+        ]
+    ) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert len(listed) == 1
+    assert listed[0]["review_ref"] == first["review_ref"]
+    assert listed[0]["record_path"] == first["record_path"]
+    assert listed[0]["handout_path"] == first["handout_path"]
+
+    adjudication_path = tmp_path / "adjudication.json"
+    adjudication_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "findings": [
+                    {"id": "F-001", "severity": "P1", "status": "confirmed"},
+                    {"id": "F-002", "severity": "P1", "status": "invalid"},
+                ],
+                "mandatory_criteria": ["ac-0001"],
+                "expected_verdict": "request-changes",
+            }
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "comparison.md"
+    assert main(
+        [
+            "review",
+            "compare",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context_ref,
+            "--adjudication-file",
+            str(adjudication_path),
+            "--output",
+            str(report_path),
+            "--json",
+        ]
+    ) == 0
+    comparison = json.loads(capsys.readouterr().out)
+    assert comparison["shared_context"] is True
+    assert comparison["context"]["context_ref"] == context_ref
+    assert comparison["context"]["baseline_sha256"]
+    assert comparison["goal"]["source"] == "generic"
+    metrics = next(
+        review["metrics"]
+        for review in comparison["reviews"]
+        if review["reviewer"]["model"] == "model-a"
+    )
+    assert metrics == {
+        "blocking_recall": 1.0,
+        "blocking_false_positives": 0,
+        "criterion_coverage": 1.0,
+        "evidence_completeness": 1.0,
+        "verdict_correct": True,
+    }
+    model_metrics = comparison["adjudication_metrics"]["model_metrics"]["model-a"]
+    assert model_metrics["unique_true_positives"] == 1
+    assert model_metrics["same_model_stability"] == 1.0
+    assert model_metrics["efficiency"] == {
+        "duration_ms": 1000.0,
+        "input_tokens": 500.0,
+        "output_tokens": 100.0,
+        "cost_usd": 0.02,
+    }
+    report = report_path.read_text(encoding="utf-8")
+    assert f"Shared context: `{context_ref}`" in report
+    assert "Baseline:" in report
+    assert "Task:" in report
+    assert "Plan:" in report
+
+    assert main(
+        [
+            "context",
+            "create",
+            "--repo",
+            str(git_repo),
+            "--revision",
+            "HEAD",
+            "--generic",
+            "--request",
+            "Another review context.",
+            "--json",
+        ]
+    ) == 0
+    other_context = json.loads(capsys.readouterr().out)["context_ref"]
+    third = create_review(other_context, "run-c", "model-c")
+    assert main(
+        [
+            "review",
+            "compare",
+            "--repo",
+            str(git_repo),
+            "--context",
+            context_ref,
+            "--review",
+            str(first["review_ref"]),
+            "--review",
+            str(third["review_ref"]),
+        ]
+    ) == 2
+    assert "cannot compare mixed contexts" in capsys.readouterr().err
