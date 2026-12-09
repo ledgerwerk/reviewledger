@@ -50,7 +50,7 @@ def test_skill_and_documentation_are_configured_for_distributions() -> None:
     )
     assert "/docs" in sdist["include"]
     assert "/skills/reviewledger/SKILL.md" in sdist["include"]
-    assert "/CHANGELOG.md" in sdist["include"]
+    assert "/CHANGELOG.md" not in sdist["include"]
     assert "/docs/_build" in sdist["exclude"]
 
 
@@ -95,7 +95,7 @@ def test_built_wheel_and_sdist_contain_release_files() -> None:
         assert {
             "README.md",
             "LICENSE",
-            "CHANGELOG.md",
+            "docs/changelog.md",
             "pyproject.toml",
             "reviewledger/py.typed",
             "skills/reviewledger/SKILL.md",

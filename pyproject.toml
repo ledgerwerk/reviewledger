@@ -76,7 +76,6 @@ include = [
   "/docs",
   "/README.md",
   "/LICENSE",
-  "/CHANGELOG.md",
   "/pyproject.toml",
 ]
 exclude = ["/docs/_build"]
