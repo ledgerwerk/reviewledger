@@ -17,13 +17,13 @@ from reviewledger.project import ProjectPaths, initialize_project, load_project_
 from reviewledger.storage import ArtifactStore
 
 __all__ = [
-    "__version__",
     "ArtifactStore",
     "ProjectPaths",
     "ReviewLedgerConfigError",
     "ReviewLedgerError",
     "ReviewLedgerGitError",
     "ReviewLedgerStorageError",
+    "__version__",
     "initialize_project",
     "load_project_paths",
 ]

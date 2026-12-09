@@ -151,7 +151,8 @@ def _export_handout(
 
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        atomic_create_text(destination, canonical_bytes.decode("utf-8"))
+        with destination.open("xb") as stream:
+            stream.write(canonical_bytes)
     except Exception as exc:
         if destination.is_file() and destination.read_bytes() == canonical_bytes:
             return destination
@@ -811,7 +812,7 @@ def _comparison_metrics(
                 model_runs.setdefault(model, []).append(matched_gold)
 
     model_metrics: dict[str, dict[str, Any]] = {}
-    for model in model_detections:
+    for model, detections in model_detections.items():
         runs = model_runs.get(model, [])
         overlaps: list[float] = []
         for left_index, left in enumerate(runs):
@@ -842,9 +843,7 @@ def _comparison_metrics(
             "confirmed_finding_stability": (
                 sum(overlaps) / len(overlaps) if overlaps else None
             ),
-            "unique_true_positives": len(
-                (model_detections[model] & set(gold)) - other_detections
-            ),
+            "unique_true_positives": len((detections & set(gold)) - other_detections),
             "scored_reviews": len(runs),
             "efficiency": efficiency,
         }
@@ -913,8 +912,10 @@ def _comparison_report(data: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "This report compares recorded outputs for one shared input context. "
-            "Verdict agreement alone does not establish model quality.",
+            (
+                "This report compares recorded outputs for one shared input context. "
+                "Verdict agreement alone does not establish model quality."
+            ),
             "",
         ]
     )
@@ -1560,6 +1561,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ReviewLedgerError as exc:
         print(f"reviewledger: {exc}", file=sys.stderr)
         return 2
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         print(f"reviewledger: unexpected error: {exc}", file=sys.stderr)
         return 2

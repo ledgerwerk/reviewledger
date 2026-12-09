@@ -57,7 +57,7 @@ class ProjectPaths:
 def _project_root(start: Path) -> Path:
     try:
         return find_repository_root(start)
-    except Exception:
+    except Exception:  # noqa: BLE001
         candidate = start if start.is_dir() else start.parent
         return candidate.resolve()
 

@@ -119,8 +119,8 @@ def parse_review_assessment(value: object) -> ReviewAssessment:
     )
 
     findings_list: list[ReviewFinding] = []
-    for index, value in enumerate(_rows(data, "findings")):
-        row = _mapping(value, f"findings[{index}]")
+    for index, finding_value in enumerate(_rows(data, "findings")):
+        row = _mapping(finding_value, f"findings[{index}]")
         severity = _string(row.get("severity"), f"findings[{index}].severity")
         if severity not in _SEVERITIES:
             raise ReviewLedgerError(
@@ -146,8 +146,8 @@ def parse_review_assessment(value: object) -> ReviewAssessment:
         )
 
     validation_list: list[ReviewValidation] = []
-    for index, value in enumerate(_rows(data, "validation")):
-        row = _mapping(value, f"validation[{index}]")
+    for index, validation_value in enumerate(_rows(data, "validation")):
+        row = _mapping(validation_value, f"validation[{index}]")
         result = _string(row.get("result"), f"validation[{index}].result")
         if result not in _VALIDATION_RESULTS:
             raise ReviewLedgerError(
@@ -184,7 +184,7 @@ def validate_review_assessment(
     if unknown_criteria:
         raise ReviewLedgerError(
             "assessment criteria reference unknown pinned goal ID: "
-            f"{sorted(unknown_criteria)[0]}"
+            f"{min(unknown_criteria)}"
         )
 
     known_plan_todos = {item.id for item in goal.todos}
@@ -192,7 +192,7 @@ def validate_review_assessment(
     if unknown_plan_todos:
         raise ReviewLedgerError(
             "assessment plan_todos reference unknown pinned plan todo: "
-            f"{sorted(unknown_plan_todos)[0]}"
+            f"{min(unknown_plan_todos)}"
         )
 
     task_todos = {item.id: item for item in goal.task_todos}

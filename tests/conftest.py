@@ -26,12 +26,12 @@ def git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "project"
     repo.mkdir()
     git(repo, "init")
+    git(repo, "config", "core.autocrlf", "false")
     git(repo, "config", "user.email", "review@example.invalid")
     git(repo, "config", "user.name", "Review Test")
-    (repo / "app.py").write_text("def value():\n    return 1\n", encoding="utf-8")
-    (repo / "plan.md").write_text(
-        "# Plan\n\n- Change value to 2.\n- Add a regression test.\n",
-        encoding="utf-8",
+    (repo / "app.py").write_bytes(b"def value():\n    return 1\n")
+    (repo / "plan.md").write_bytes(
+        b"# Plan\n\n- Change value to 2.\n- Add a regression test.\n"
     )
     git(repo, "add", ".")
     git(repo, "commit", "-m", "initial")

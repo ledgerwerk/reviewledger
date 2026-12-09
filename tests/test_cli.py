@@ -12,6 +12,17 @@ from reviewledger.models import GoalContract
 from .conftest import git, seed_active_baseline
 
 
+def test_export_preserves_canonical_crlf_bytes(tmp_path: Path) -> None:
+    canonical = tmp_path / "canonical" / "review-0001-v0001.md"
+    canonical.parent.mkdir()
+    canonical.write_bytes(b"first\r\nsecond\r\n")
+
+    exported = cli_module._export_handout(canonical, project_root=tmp_path, output=None)
+
+    assert exported.read_bytes() == canonical.read_bytes()
+    assert cli_module._known_handout_path(tmp_path, canonical) == exported
+
+
 def test_cli_context_and_review(git_repo: Path, capsys) -> None:
     assert main(["init", "--repo", str(git_repo), "--json"]) == 0
     capsys.readouterr()
