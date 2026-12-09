@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27,<1.28", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
-name = "reviewledger"
+name = "verdictledger"
 dynamic = ["version"]
 description = "File-backed, agent-oriented code review ledger"
 readme = "README.md"
@@ -46,12 +46,12 @@ docs = [
 taskledger = ["taskledger>=0.8.6,<0.9"]
 
 [project.scripts]
-reviewledger = "reviewledger.cli:main"
+verdictledger = "verdictledger.cli:main"
 
 [project.urls]
-Repository = "https://github.com/ledgerwerk/reviewledger"
-Issues = "https://github.com/ledgerwerk/reviewledger/issues"
-Documentation = "https://github.com/ledgerwerk/reviewledger/tree/main/docs"
+Repository = "https://github.com/ledgerwerk/verdictledger"
+Issues = "https://github.com/ledgerwerk/verdictledger/issues"
+Documentation = "https://github.com/ledgerwerk/verdictledger/tree/main/docs"
 
 [tool.hatch.version]
 source = "vcs"
@@ -60,18 +60,18 @@ source = "vcs"
 fallback_version = "0.0.0+unknown"
 
 [tool.hatch.build.hooks.vcs]
-version-file = "reviewledger/_version.py"
+version-file = "verdictledger/_version.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["reviewledger"]
+packages = ["verdictledger"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"skills/reviewledger/SKILL.md" = "reviewledger/skills/reviewledger/SKILL.md"
+"skills/verdictledger/SKILL.md" = "verdictledger/skills/verdictledger/SKILL.md"
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "/reviewledger",
-  "/skills/reviewledger/SKILL.md",
+  "/verdictledger",
+  "/skills/verdictledger/SKILL.md",
   "/tests",
   "/docs",
   "/README.md",

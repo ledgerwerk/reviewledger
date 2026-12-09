@@ -9,7 +9,7 @@ No blocking defects or unmet mandatory criteria were found.
 - Kind: revision
 - Base: `<base-sha>`
 - Head: `<head-sha>`
-- Baseline: `rv:baseline-0001`
+- Baseline: `vl:baseline-0001`
 
 ## Goal
 
@@ -20,7 +20,7 @@ No blocking defects or unmet mandatory criteria were found.
 
 | Criterion                             | Mandatory | Assessment | Evidence                                           |
 | ------------------------------------- | --------- | ---------- | -------------------------------------------------- |
-| The requested behavior is implemented | yes       | satisfied  | `reviewledger/example.py`, `tests/test_example.py` |
+| The requested behavior is implemented | yes       | satisfied  | `verdictledger/example.py`, `tests/test_example.py` |
 
 ## Tasklist verification
 

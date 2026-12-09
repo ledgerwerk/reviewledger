@@ -12,7 +12,7 @@ Run the local checks:
 ```bash
 pytest -q
 ruff check .
-mypy reviewledger
+mypy verdictledger
 python -m sphinx -W --keep-going -b html docs docs/_build/html
 ```
 
@@ -30,12 +30,12 @@ Build and inspect artifacts in a clean worktree. Install the wheel into a
 fresh virtual environment rather than testing only the source checkout:
 
 ```bash
-python -m venv /tmp/reviewledger-wheel-smoke
-/tmp/reviewledger-wheel-smoke/bin/python -m pip install dist/reviewledger-*.whl
-/tmp/reviewledger-wheel-smoke/bin/reviewledger --help
-/tmp/reviewledger-wheel-smoke/bin/python -c '
+python -m venv /tmp/verdictledger-wheel-smoke
+/tmp/verdictledger-wheel-smoke/bin/python -m pip install dist/verdictledger-*.whl
+/tmp/verdictledger-wheel-smoke/bin/verdictledger --help
+/tmp/verdictledger-wheel-smoke/bin/python -c '
 from importlib.resources import files
-assert files("reviewledger").joinpath("skills/reviewledger/SKILL.md").is_file()
+assert files("verdictledger").joinpath("skills/verdictledger/SKILL.md").is_file()
 '
 ```
 

@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from reviewledger.assessments import (
+from verdictledger.assessments import (
     parse_review_assessment,
     serialize_review_assessment,
     validate_review_assessment,
 )
-from reviewledger.cli import main
-from reviewledger.errors import ReviewLedgerError, ReviewLedgerStorageError
-from reviewledger.handout_names import is_review_handout_name
-from reviewledger.models import (
+from verdictledger.cli import main
+from verdictledger.errors import VerdictLedgerError, VerdictLedgerStorageError
+from verdictledger.handout_names import is_review_handout_name
+from verdictledger.models import (
     GoalContract,
     GoalCriterion,
     GoalTaskTodo,
@@ -149,8 +149,8 @@ def test_generic_handout_states_that_requirement_fulfillment_was_not_evaluated(
     ) in shown["body"]
 
 
-def test_reviewledger_skill_requires_goal_coverage_and_generic_disclaimer() -> None:
-    skill_path = Path(__file__).parents[1] / "skills" / "reviewledger" / "SKILL.md"
+def test_verdictledger_skill_requires_goal_coverage_and_generic_disclaimer() -> None:
+    skill_path = Path(__file__).parents[1] / "skills" / "verdictledger" / "SKILL.md"
     skill = skill_path.read_text(encoding="utf-8")
 
     for required in (
@@ -215,7 +215,7 @@ def test_reviewer_metadata_and_assessment_sidecar_are_per_version(
                     "id": "F001",
                     "severity": "P1",
                     "title": "Persisted body hash mismatch",
-                    "location": "reviewledger/storage.py",
+                    "location": "verdictledger/storage.py",
                     "scenario": "Create a baseline without a final newline.",
                     "impact": "The baseline cannot be read back.",
                     "required_correction": "Hash canonical bytes.",
@@ -262,14 +262,14 @@ def test_reviewer_metadata_and_assessment_sidecar_are_per_version(
     assert store.review_assessment(review_ref, version) == sidecar
     assert store.review_assessment(review_ref, version_v2) is None
 
-    sidecar["context_ref"] = "rv:context-9999"
+    sidecar["context_ref"] = "vl:context-9999"
     sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
-    with pytest.raises(ReviewLedgerStorageError, match="identity does not match"):
+    with pytest.raises(VerdictLedgerStorageError, match="identity does not match"):
         store.review_assessment(review_ref, version)
 
 
 def test_review_assessment_rejects_invalid_values() -> None:
-    with pytest.raises(ReviewLedgerError, match="unsupported value"):
+    with pytest.raises(VerdictLedgerError, match="unsupported value"):
         parse_review_assessment(
             {
                 "schema_version": 2,
@@ -310,10 +310,10 @@ def test_assessment_v2_separates_todos_and_copies_pinned_claim() -> None:
     validated = validate_review_assessment(assessment, goal)
     serialized = serialize_review_assessment(
         validated,
-        review_ref="rv:review-0001",
+        review_ref="vl:review-0001",
         version=1,
         verdict="accept",
-        context_ref="rv:context-0001",
+        context_ref="vl:context-0001",
     )
 
     assert validated.schema_version == 2
@@ -352,7 +352,9 @@ def test_assessment_v2_rejects_mismatched_pinned_task_status() -> None:
         ),
     )
 
-    with pytest.raises(ReviewLedgerError, match="does not match the pinned task claim"):
+    with pytest.raises(
+        VerdictLedgerError, match="does not match the pinned task claim"
+    ):
         validate_review_assessment(assessment, goal)
 
 
@@ -415,7 +417,7 @@ def test_assessment_v2_rejects_mismatched_pinned_task_status() -> None:
 def test_assessment_v2_rejects_duplicate_identities(
     field: str, rows: list[dict[str, object]]
 ) -> None:
-    with pytest.raises(ReviewLedgerError, match="identities must be unique"):
+    with pytest.raises(VerdictLedgerError, match="identities must be unique"):
         parse_review_assessment({"schema_version": 2, field: rows})
 
 
@@ -455,7 +457,7 @@ def test_assessment_v2_rejects_ids_outside_pinned_context(
         task_todos=(GoalTaskTodo("todo-0001", "Task claim.", claimed_status="done"),),
     )
 
-    with pytest.raises(ReviewLedgerError, match=error):
+    with pytest.raises(VerdictLedgerError, match=error):
         validate_review_assessment(assessment, goal)
 
 

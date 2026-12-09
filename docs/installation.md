@@ -2,21 +2,21 @@
 
 ## Requirements
 
-Reviewledger requires Python 3.10 or later and Git. The package installs
+Verdictledger requires Python 3.10 or later and Git. The package installs
 Ledgercore as a required dependency. The optional Taskledger integration is
 installed separately.
 
 ## Install the CLI
 
 ```bash
-python -m pip install reviewledger
-reviewledger --help
+python -m pip install verdictledger
+verdictledger --help
 ```
 
 To resolve goals from Taskledger tasks and plans, install the optional extra:
 
 ```bash
-python -m pip install "reviewledger[taskledger]"
+python -m pip install "verdictledger[taskledger]"
 ```
 
 Without that extra, use an inline goal, a goal file, or an explicit generic
@@ -25,20 +25,20 @@ selection rules.
 
 ## Install the agent skill
 
-The repository contains the skill at `skills/reviewledger/SKILL.md`. When
+The repository contains the skill at `skills/verdictledger/SKILL.md`. When
 installed from a wheel that includes the skill, a Python harness can locate the
 resource with:
 
 ```python
 from importlib.resources import files
 
-skill = files("reviewledger").joinpath("skills/reviewledger/SKILL.md")
+skill = files("verdictledger").joinpath("skills/verdictledger/SKILL.md")
 print(skill)
 ```
 
 Use the harness's normal skill installation mechanism to copy or link that file.
 The skill provides review procedure and formatting guidance. It does not
-replace the CLI or cause Reviewledger to perform review reasoning.
+replace the CLI or cause Verdictledger to perform review reasoning.
 
 ## Development installation
 

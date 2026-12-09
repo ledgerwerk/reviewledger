@@ -2,7 +2,7 @@ schema_version = 3
 
 [project]
 uuid = "8a20067b-e6ad-4f12-933b-0e847c38d0b0"
-name = "reviewledger"
+name = "verdictledger"
 
 [ledgers.taskledger.mounts.data]
 storage = "external"
@@ -23,9 +23,9 @@ storage = "project"
 [ledgers.releaseledger.mounts.indexes]
 storage = "cache"
 
-[ledgers.reviewledger.mounts.data]
+[ledgers.verdictledger.mounts.data]
 storage = "external"
 root = "../ledger"
 
-[ledgers.reviewledger.mounts.cache]
+[ledgers.verdictledger.mounts.cache]
 storage = "cache"

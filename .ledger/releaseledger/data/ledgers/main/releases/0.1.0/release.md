@@ -7,7 +7,7 @@ versioning:
 version: 0.1.0
 status: planned
 history_state: curated
-title: Reviewledger 0.1.0
+title: Verdictledger 0.1.0
 released_at: null
 previous_version: null
 cancel_reason: null

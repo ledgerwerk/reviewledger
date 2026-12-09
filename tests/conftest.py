@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from reviewledger.baseline import baseline_template
-from reviewledger.git import repository_head
-from reviewledger.project import load_project_paths
-from reviewledger.storage import ArtifactStore
+from verdictledger.baseline import baseline_template
+from verdictledger.git import repository_head
+from verdictledger.project import load_project_paths
+from verdictledger.storage import ArtifactStore
 
 
 def git(repo: Path, *args: str) -> str:

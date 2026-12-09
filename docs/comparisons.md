@@ -43,7 +43,7 @@ assessment schema is version 2:
       "id": "F001",
       "severity": "P1",
       "title": "Missing validation",
-      "location": "reviewledger/cli.py:12",
+      "location": "verdictledger/cli.py:12",
       "scenario": "Invalid input reaches the command.",
       "impact": "An invalid review is accepted.",
       "required_correction": "Reject invalid input.",

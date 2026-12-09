@@ -1,15 +1,15 @@
 ---
-name: reviewledger
+name: verdictledger
 description: Learn and apply a repository-specific review baseline, capture reproducible Git evidence, verify change goals, and persist an evidence-backed Markdown handout.
 ---
 
-# Reviewledger
+# Verdictledger
 
 Use this skill to review a commit, range, branch, or worktree; assess whether a change fulfills its goal; learn or revise repository review policy; or follow up on a prior review.
 
 ## Contract
 
-`reviewledger` stores target evidence, provenance, and append-only handouts. It does not reason, infer severity, or learn policy. You are responsible for the review.
+`verdictledger` stores target evidence, provenance, and append-only handouts. It does not reason, infer severity, or learn policy. You are responsible for the review.
 
 - Read the exact baseline and goal pinned to the context before reviewing.
 - Read the captured net diff as the primary change input. Commit messages are context, not a substitute.
@@ -46,18 +46,18 @@ Resolve the relevant commit SHAs with Git and keep them for provenance. For a re
 Initialize the project if needed:
 
 ```bash
-reviewledger init --repo . --json
+verdictledger init --repo . --json
 ```
 
-Configuration belongs in `.ledger/reviewledger`; durable data defaults to Ledgercore's external store. Do not create or search `.reviewledger`, and do not write routine Reviewledger records into the source repository.
+Configuration belongs in `.ledger/verdictledger`; durable data defaults to Ledgercore's external store. Do not create or search `.verdictledger`, and do not write routine Verdictledger records into the source repository.
 
 ### 2. Learn the baseline from the target base when needed
 
 If there is no active baseline, or policy learning is explicitly requested, learn the baseline after resolving the target. For a committed target, tracked policy sources must be read from its resolved base commit, not target `HEAD`:
 
 ```bash
-reviewledger baseline template --output /tmp/review-baseline.md
-reviewledger baseline create \
+verdictledger baseline template --output /tmp/review-baseline.md
+verdictledger baseline create \
   --repo . \
   --request "Learn the repository review policy." \
   --source REVIEW_GUIDELINE.md \
@@ -67,13 +67,13 @@ reviewledger baseline create \
   --json
 ```
 
-Read supplied policy and guideline files in full. Inspect contributor and agent instructions, relevant CI, lint and test configuration, repository conventions, and cited history when requested. A user-supplied policy document outside the target can be passed as `--source`; Reviewledger will retain an immutable snapshot when Git cannot represent it.
+Read supplied policy and guideline files in full. Inspect contributor and agent instructions, relevant CI, lint and test configuration, repository conventions, and cited history when requested. A user-supplied policy document outside the target can be passed as `--source`; Verdictledger will retain an immutable snapshot when Git cannot represent it.
 
 If the user explicitly chooses policy from target `HEAD`, pass that revision and state this exception in the handout. Never silently learn policy from the target being reviewed. Validate the baseline before recording it:
 
 ```bash
-reviewledger baseline validate --body-file /tmp/review-baseline.md --json
-reviewledger baseline show --active --repo . --json
+verdictledger baseline validate --body-file /tmp/review-baseline.md --json
+verdictledger baseline show --active --repo . --json
 ```
 
 The baseline's compatibility section is authoritative. Do not invent a migration requirement for a development-only format.
@@ -84,7 +84,7 @@ Choose one goal source when creating a context:
 
 - `--task active` or `--task <task-ref>` uses Taskledger. Taskledger is optional; if it is unavailable, report the limitation instead of reading its files directly.
 - Taskledger defaults to the accepted plan. Use `--plan-version <n>` or `--use-latest-plan` only when explicitly required, and report the selected plan provenance.
-- If the user names the task shown by `taskledger view`, run `taskledger view`, extract its explicit task reference, and pass that reference to Reviewledger. The task shown by the view is not necessarily Taskledger's active task. Use `--task active` only when Taskledger actually has an active task.
+- If the user names the task shown by `taskledger view`, run `taskledger view`, extract its explicit task reference, and pass that reference to Verdictledger. The task shown by the view is not necessarily Taskledger's active task. Use `--task active` only when Taskledger actually has an active task.
 - `--goal "..."` or `--goal-file <path>` supplies a standalone goal.
 - `--generic` explicitly records that task compliance is not being evaluated.
 
@@ -93,7 +93,7 @@ Keep `--request` as optional review-focus text. It is not a substitute for the g
 Create the context only after a baseline is active or explicitly selected. Example for a Taskledger task:
 
 ```bash
-reviewledger context create \
+verdictledger context create \
   --repo . \
   --range 'main...feature/queue-fix' \
   --task active \
@@ -106,7 +106,7 @@ For an intentional generic review, pass `--generic`. For an inline goal, pass `-
 
 ### 4. Inspect pinned inputs and derived evidence
 
-Read `reviewledger context show <context-ref> --repo . --json` and inspect:
+Read `verdictledger context show <context-ref> --repo . --json` and inspect:
 
 1. the full pinned baseline and its source provenance;
 2. the exact request and normalized goal;
@@ -115,7 +115,7 @@ Read `reviewledger context show <context-ref> --repo . --json` and inspect:
 5. every supplied reference and its Git descriptor or snapshot;
 6. the derived `patch`, `status`, `stat`, and `commits` evidence paths.
 
-The net patch is the primary change input. Use the commit list for scope, hygiene, and history context only. Verify each criterion against the implementation and tests. When the current checkout differs from the pinned target, inspect source at the target commit with commands such as `git show <captured-head>:path/to/file.py`. For a worktree target, inspect the captured worktree snapshot rather than assuming later checkout state is identical. Reviewledger-owned configuration and records are not product changes.
+The net patch is the primary change input. Use the commit list for scope, hygiene, and history context only. Verify each criterion against the implementation and tests. When the current checkout differs from the pinned target, inspect source at the target commit with commands such as `git show <captured-head>:path/to/file.py`. For a worktree target, inspect the captured worktree snapshot rather than assuming later checkout state is identical. Verdictledger-owned configuration and records are not product changes.
 
 ### 5. Verify goal coverage, then perform independent review
 
@@ -196,7 +196,7 @@ For each confirmed finding, state a stable handout-local ID, severity, concise t
 Use `## Decision` in the body. The verdict is stored in front matter, so do not add a competing generated `## Verdict` section. Record validation commands and results accurately. Then persist the Markdown body:
 
 ```bash
-reviewledger review create \
+verdictledger review create \
   --repo . \
   --context <context-ref> \
   --verdict <accept|request-changes|blocked|needs-review> \
@@ -211,7 +211,7 @@ Canonical review data is stored on the resolved external Ledgercore mount. A byt
 Review versions are append-only. A re-review must examine the complete final net diff against the intended original base unless the user explicitly requests a narrower scope. By default, `review revise` pins the previous review's baseline and goal plan even if the active baseline or Taskledger plan changed. Override them only when explicitly requested, and state the override in the handout.
 
 ```bash
-reviewledger review revise <review-ref> \
+verdictledger review revise <review-ref> \
   --range 'main...feature/queue-fix' \
   --request "Re-review the complete branch after the corrections." \
   --verdict accept \
@@ -223,12 +223,12 @@ For a branch, include its explicit base. Never overwrite or silently replace an 
 
 ## Fixed-context independent comparisons
 
-For model comparisons, resolve the target, baseline, goal, references, and evidence once. Inspect `reviewledger context show <context-ref> --repo . --json`; read the exact pinned baseline, goal, reference snapshots or Git objects, and derived evidence paths shown there. Later reviewers must consume those same inputs. Do not create a replacement context for each model.
+For model comparisons, resolve the target, baseline, goal, references, and evidence once. Inspect `verdictledger context show <context-ref> --repo . --json`; read the exact pinned baseline, goal, reference snapshots or Git objects, and derived evidence paths shown there. Later reviewers must consume those same inputs. Do not create a replacement context for each model.
 
 Each independent run uses `review create` on the shared context. `review revise` creates a new version of one review thread, not a separate model run.
 
 ```bash
-reviewledger review create \
+verdictledger review create \
   --repo . \
   --context <context-ref> \
   --run-label luna-01 \
@@ -247,13 +247,13 @@ Record only harness-supplied values. For independent comparison runs, populate e
 Keep runs blind. Do not expose an earlier model's handout or findings to later reviewers. `--no-export` keeps handouts out of the repository root; for strict blindness, also prevent reviewers from accessing prior canonical records through the shared data mount or use isolated sessions/workspaces. Export chosen handouts only after every run is complete.
 
 ```bash
-reviewledger review list \
+verdictledger review list \
   --repo . \
   --context <context-ref> \
   --model <model-id> \
   --run-label luna-01
 
-reviewledger review compare \
+verdictledger review compare \
   --repo . \
   --context <context-ref> \
   --output ./review-comparison.md
@@ -292,7 +292,7 @@ Example assessment:
       "id": "F001",
       "severity": "P1",
       "title": "Missing validation",
-      "location": "reviewledger/cli.py:12",
+      "location": "verdictledger/cli.py:12",
       "scenario": "Invalid input reaches the command.",
       "impact": "The command accepts an invalid review.",
       "required_correction": "Reject invalid input.",
@@ -306,7 +306,7 @@ Example assessment:
 To score against an adjudicated reference, supply it explicitly:
 
 ```bash
-reviewledger review compare \
+verdictledger review compare \
   --repo . \
   --context <context-ref> \
   --adjudication-file /path/to/adjudication.json \
@@ -324,14 +324,14 @@ The adjudication document has `schema_version: 2`, canonical `findings` entries 
   ],
   "review_adjudications": [
     {
-      "review_ref": "rv:review-0001",
+      "review_ref": "vl:review-0001",
       "version": 1,
       "finding_id": "F001",
       "result": "match",
       "gold_id": "G001"
     },
     {
-      "review_ref": "rv:review-0001",
+      "review_ref": "vl:review-0001",
       "version": 1,
       "finding_id": "F002",
       "result": "invalid"
@@ -344,8 +344,8 @@ The adjudication document has `schema_version: 2`, canonical `findings` entries 
 
 Metrics include `blocking_detection_recall`, which measures detection of canonical P0/P1 findings and does not measure severity accuracy. `blocking_false_positives` counts explicitly invalid local findings reported as P0/P1. Other per-review metrics cover mandatory criterion coverage, evidence completeness, expected-verdict correctness, and unadjudicated findings. Assessment-dependent metrics are null when an assessment is missing; reviewer efficiency averages may still include supplied metadata from those runs. Undefined ratios are null.
 
-Model-level `confirmed_finding_stability` is pairwise Jaccard overlap across canonical matched findings. It is not general finding stability because unmatched findings are not clustered. `unique_true_positives` counts canonical findings detected by one model and not the other compared models. Reviewledger does not create adjudications, infer findings from prose, invent resource measurements, or declare a model sufficient automatically.
+Model-level `confirmed_finding_stability` is pairwise Jaccard overlap across canonical matched findings. It is not general finding stability because unmatched findings are not clustered. `unique_true_positives` counts canonical findings detected by one model and not the other compared models. Verdictledger does not create adjudications, infer findings from prose, invent resource measurements, or declare a model sufficient automatically.
 
 Plan requirements and Taskledger task-todo claims are separate values in the pinned goal when the public API has no explicit per-item link. In the installed API their namespaces are `plan-todo-*` and `todo-*`; a plan-level `source_plan_id` does not identify a specific todo. Verify each independently.
 
-Canonical contexts, baselines, review records, assessment sidecars, and snapshots stay on resolved Ledgercore mounts. Repository-root Markdown handouts and comparison reports are delivery artifacts; do not create `.reviewledger`, move canonical data into Git, or edit `.gitignore` automatically.
+Canonical contexts, baselines, review records, assessment sidecars, and snapshots stay on resolved Ledgercore mounts. Repository-root Markdown handouts and comparison reports are delivery artifacts; do not create `.verdictledger`, move canonical data into Git, or edit `.gitignore` automatically.

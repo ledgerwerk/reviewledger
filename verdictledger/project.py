@@ -30,11 +30,11 @@ from ledgercore.storage_binding import (
     validate_storage_binding,
 )
 
-from reviewledger.errors import ReviewLedgerConfigError
-from reviewledger.git import find_repository_root
+from verdictledger.errors import VerdictLedgerConfigError
+from verdictledger.git import find_repository_root
 
-TOOL_NAME = "reviewledger"
-LEDGER_CODE = "rv"
+TOOL_NAME = "verdictledger"
+LEDGER_CODE = "vl"
 DATA_MOUNT = "data"
 CACHE_MOUNT = "cache"
 DEFAULT_DATA_STORAGE: StorageKind = "external"
@@ -43,7 +43,7 @@ DEFAULT_EXTERNAL_ROOT = "../ledger"
 
 @dataclass(frozen=True)
 class ProjectPaths:
-    """Resolved reviewledger paths for one source repository."""
+    """Resolved verdictledger paths for one source repository."""
 
     project_root: Path
     manifest_path: Path
@@ -64,8 +64,8 @@ def _project_root(start: Path) -> Path:
 
 def _registration(data_storage: StorageKind, external_root: str) -> LedgerRegistration:
     if data_storage not in {"project", "external", "user-data"}:
-        raise ReviewLedgerConfigError(
-            f"unsupported reviewledger data storage {data_storage!r}"
+        raise VerdictLedgerConfigError(
+            f"unsupported verdictledger data storage {data_storage!r}"
         )
     return LedgerRegistration(
         name=TOOL_NAME,
@@ -85,15 +85,17 @@ def _validate_registration(
 ) -> None:
     mounts = registration.mounts
     if set(mounts) != {DATA_MOUNT, CACHE_MOUNT}:
-        raise ReviewLedgerConfigError(
-            "reviewledger registration must contain 'data' and 'cache' mounts"
+        raise VerdictLedgerConfigError(
+            "verdictledger registration must contain 'data' and 'cache' mounts"
         )
     if mounts[DATA_MOUNT].storage not in {"project", "external", "user-data"}:
-        raise ReviewLedgerConfigError(
-            "reviewledger data mount must use project, external, or user-data storage"
+        raise VerdictLedgerConfigError(
+            "verdictledger data mount must use project, external, or user-data storage"
         )
     if mounts[CACHE_MOUNT].storage != "cache":
-        raise ReviewLedgerConfigError("reviewledger cache mount must use cache storage")
+        raise VerdictLedgerConfigError(
+            "verdictledger cache mount must use cache storage"
+        )
 
 
 def _new_manifest(
@@ -137,14 +139,16 @@ def _validate_layout_storage(layout: Any) -> None:
             f"{result.path}: {result.reason or 'invalid storage binding'}"
             for result in failures
         )
-        raise ReviewLedgerConfigError(
-            f"reviewledger storage binding validation failed: {details}"
+        raise VerdictLedgerConfigError(
+            f"verdictledger storage binding validation failed: {details}"
         )
 
 
 def _tool_config_path(layout: Any) -> Path:
     if layout.tool_config_path is None:
-        raise ReviewLedgerConfigError("reviewledger tool configuration path is missing")
+        raise VerdictLedgerConfigError(
+            "verdictledger tool configuration path is missing"
+        )
     return cast(Path, layout.tool_config_path)
 
 
@@ -158,8 +162,8 @@ def _initialize_data_binding(layout: Any) -> None:
     mount = layout.mounts[DATA_MOUNT]
     result = validate_storage_binding(mount, allow_missing=True)
     if not result.valid:
-        raise ReviewLedgerConfigError(
-            f"reviewledger data storage is invalid: {result.reason}"
+        raise VerdictLedgerConfigError(
+            f"verdictledger data storage is invalid: {result.reason}"
         )
     if result.binding is None:
         initialize_storage_binding(mount)
@@ -169,8 +173,8 @@ def _initialize_cache_binding(layout: Any) -> None:
     mount = layout.mounts[CACHE_MOUNT]
     result = validate_storage_binding(mount, allow_missing=True)
     if not result.valid:
-        raise ReviewLedgerConfigError(
-            f"reviewledger cache storage is invalid: {result.reason}"
+        raise VerdictLedgerConfigError(
+            f"verdictledger cache storage is invalid: {result.reason}"
         )
     if result.binding is None:
         initialize_storage_binding(mount)
@@ -184,7 +188,7 @@ def initialize_project(
     external_root: str = DEFAULT_EXTERNAL_ROOT,
     local_storage_override: bool = False,
 ) -> ProjectPaths:
-    """Register reviewledger and initialize its resolved storage."""
+    """Register verdictledger and initialize its resolved storage."""
     root = _project_root(start)
     manifest_path = root / ".ledger" / "ledger.toml"
     shared_storage: StorageKind = "external" if local_storage_override else data_storage
@@ -238,7 +242,7 @@ def initialize_project(
 
     config_path = _tool_config_path(layout)
     config_text = (
-        "# Project-local reviewledger configuration.\n"
+        "# Project-local verdictledger configuration.\n"
         "config_version = 1\n\n"
         "[ledger]\n"
         f'code = "{LEDGER_CODE}"\n'
@@ -258,7 +262,7 @@ def initialize_project(
 
 
 def load_project_paths(start: Path) -> ProjectPaths:
-    """Resolve an initialized reviewledger project without writing."""
+    """Resolve an initialized verdictledger project without writing."""
     root = _project_root(start)
     try:
         loaded = load_ledger_project(root)
@@ -269,8 +273,8 @@ def load_project_paths(start: Path) -> ProjectPaths:
             local_overrides=loaded.local_overrides,
         )
     except Exception as exc:
-        raise ReviewLedgerConfigError(
-            "reviewledger is not registered; run 'reviewledger init'"
+        raise VerdictLedgerConfigError(
+            "verdictledger is not registered; run 'verdictledger init'"
         ) from exc
     registration = loaded.effective_ledgers[TOOL_NAME]
     _validate_registration(registration)
@@ -279,8 +283,8 @@ def load_project_paths(start: Path) -> ProjectPaths:
     mount = layout.mounts[DATA_MOUNT]
     result = validate_storage_binding(mount)
     if not result.valid:
-        raise ReviewLedgerConfigError(
-            f"reviewledger storage is not initialized: {result.reason}"
+        raise VerdictLedgerConfigError(
+            f"verdictledger storage is not initialized: {result.reason}"
         )
     return ProjectPaths(
         project_root=root,

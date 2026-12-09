@@ -15,7 +15,7 @@ audience: null
 scopes: []
 source_refs: []
 paths:
-  - reviewledger/taskledger_adapter.py
+  - verdictledger/taskledger_adapter.py
 issues: []
 prs: []
 sources: []

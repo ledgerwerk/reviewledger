@@ -1,6 +1,0 @@
-# Project-local reviewledger configuration.
-config_version = 1
-
-[ledger]
-code = "rv"
-name = "reviewledger"

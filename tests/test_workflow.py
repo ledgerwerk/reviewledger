@@ -16,16 +16,16 @@ from ledgercore.manifest import (
     MountDefinition,
 )
 
-from reviewledger.baseline import baseline_template
-from reviewledger.errors import (
-    ReviewLedgerConfigError,
-    ReviewLedgerStorageError,
+from verdictledger.baseline import baseline_template
+from verdictledger.errors import (
+    VerdictLedgerConfigError,
+    VerdictLedgerStorageError,
 )
-from reviewledger.git import capture_revision, capture_worktree
-from reviewledger.goals import generic_goal_contract
-from reviewledger.models import GitTarget
-from reviewledger.project import initialize_project, load_project_paths
-from reviewledger.storage import ArtifactStore
+from verdictledger.git import capture_revision, capture_worktree
+from verdictledger.goals import generic_goal_contract
+from verdictledger.models import GitTarget
+from verdictledger.project import initialize_project, load_project_paths
+from verdictledger.storage import ArtifactStore
 
 from .conftest import git, seed_active_baseline
 
@@ -36,18 +36,18 @@ def test_initialize_registers_default_external_storage(git_repo: Path) -> None:
     assert paths.manifest_path.is_file()
     assert paths.config_path.is_file()
     assert (paths.data_path / ".ledger-project.toml").is_file()
-    assert paths.config_root == git_repo / ".ledger" / "reviewledger"
+    assert paths.config_root == git_repo / ".ledger" / "verdictledger"
     assert paths.cache_path != paths.data_path
-    assert not (git_repo / ".reviewledger").exists()
-    assert not (git_repo / ".ledger" / "reviewledger" / "data").exists()
+    assert not (git_repo / ".verdictledger").exists()
+    assert not (git_repo / ".ledger" / "verdictledger" / "data").exists()
     assert load_project_paths(git_repo).data_path == paths.data_path
     assert (git_repo.parent / "ledger" / ".ledger-store.toml").is_file()
 
     manifest = paths.manifest_path.read_text(encoding="utf-8")
-    assert "[ledgers.reviewledger.mounts.data]" in manifest
+    assert "[ledgers.verdictledger.mounts.data]" in manifest
     assert 'storage = "external"' in manifest
     assert 'root = "../ledger"' in manifest
-    assert "[ledgers.reviewledger.mounts.cache]" in manifest
+    assert "[ledgers.verdictledger.mounts.cache]" in manifest
     assert 'storage = "cache"' in manifest
 
 
@@ -97,7 +97,7 @@ def test_context_creation_requires_a_baseline_before_storing_capture(
     store = ArtifactStore(paths.data_path)
     capture = capture_worktree(git_repo, exclude_paths=(paths.data_path,))
 
-    with pytest.raises(ReviewLedgerStorageError, match="no active baseline"):
+    with pytest.raises(VerdictLedgerStorageError, match="no active baseline"):
         store.create_context_from_capture(
             capture=capture,
             request="Review without a learned baseline.",
@@ -166,7 +166,7 @@ def test_worktree_capture_uses_external_immutable_snapshot(git_repo: Path) -> No
     snapshot_dir = paths.data_path / "snapshots" / snapshot_id
 
     assert "app.py" in capture.status
-    assert ".ledger/reviewledger" not in capture.status
+    assert ".ledger/verdictledger" not in capture.status
     assert any(item.relative_path == "new.bin" for item in capture.untracked_files)
     assert (snapshot_dir / "untracked" / "new.bin").read_bytes() == b"\x00review\xff"
     assert not (paths.data_path / "changes").exists()
@@ -187,7 +187,7 @@ def test_worktree_capture_uses_external_immutable_snapshot(git_repo: Path) -> No
         Path(bundle["paths"]["commits"]).read_text(encoding="utf-8") == capture.commits
     )
     assert all(
-        ".ledger/reviewledger" not in item.relative_path
+        ".ledger/verdictledger" not in item.relative_path
         for item in capture.untracked_files
     )
 
@@ -217,7 +217,7 @@ def test_worktree_snapshot_hash_is_verified(
     evidence_path = store.root / "snapshots" / snapshot_id / filename
     evidence_path.write_text("tampered", encoding="utf-8")
 
-    with pytest.raises(ReviewLedgerStorageError, match=error):
+    with pytest.raises(VerdictLedgerStorageError, match=error):
         store.context_bundle(context_ref)
 
 
@@ -242,7 +242,7 @@ def test_external_reference_snapshot_is_hashed(git_repo: Path, tmp_path: Path) -
 
     snapshot_path.write_bytes(b"tampered")
     with pytest.raises(
-        ReviewLedgerStorageError, match="reference snapshot hash mismatch"
+        VerdictLedgerStorageError, match="reference snapshot hash mismatch"
     ):
         store.context_bundle(context_ref)
 
@@ -351,7 +351,7 @@ def test_initialize_preserves_other_ledger_registrations(git_repo: Path) -> None
     initialize_project(git_repo)
 
     loaded = load_ledger_project(git_repo)
-    assert set(loaded.manifest.ledgers) == {"other", "reviewledger"}
+    assert set(loaded.manifest.ledgers) == {"other", "verdictledger"}
 
 
 @pytest.mark.parametrize("storage", ["project", "user-data"])
@@ -362,10 +362,10 @@ def test_initialize_supports_explicit_data_storage(
     paths = initialize_project(git_repo, data_storage=cast(StorageKind, storage))
 
     loaded = load_ledger_project(git_repo)
-    assert loaded.effective_ledgers["reviewledger"].mounts["data"].storage == storage
+    assert loaded.effective_ledgers["verdictledger"].mounts["data"].storage == storage
     assert paths.data_path.is_dir()
     if storage == "project":
-        assert paths.data_path == git_repo / ".ledger" / "reviewledger" / "data"
+        assert paths.data_path == git_repo / ".ledger" / "verdictledger" / "data"
     else:
         assert git_repo not in paths.data_path.parents
 
@@ -381,9 +381,9 @@ def test_initialize_local_storage_override_keeps_shared_external_default(
     )
 
     loaded = load_ledger_project(git_repo)
-    assert loaded.manifest.ledgers["reviewledger"].mounts["data"].storage == "external"
+    assert loaded.manifest.ledgers["verdictledger"].mounts["data"].storage == "external"
     assert (
-        loaded.effective_ledgers["reviewledger"].mounts["data"].storage == "user-data"
+        loaded.effective_ledgers["verdictledger"].mounts["data"].storage == "user-data"
     )
     assert (git_repo / ".ledger" / "ledger.local.toml").is_file()
     assert paths.data_path.is_dir()
@@ -423,7 +423,7 @@ def test_load_rejects_foreign_storage_binding(
     )
 
     with pytest.raises(
-        ReviewLedgerConfigError, match="storage binding validation failed"
+        VerdictLedgerConfigError, match="storage binding validation failed"
     ):
         load_project_paths(git_repo)
 

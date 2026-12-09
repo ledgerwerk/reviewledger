@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from reviewledger.cli import main
-from reviewledger.errors import ReviewLedgerGitError
-from reviewledger.git import (
+from verdictledger.cli import main
+from verdictledger.errors import VerdictLedgerGitError
+from verdictledger.git import (
     capture_branch,
     capture_range,
     capture_revision,
@@ -117,7 +117,7 @@ def test_branch_capture_uses_explicit_base_merge_base(git_repo: Path) -> None:
 def test_range_capture_rejects_malformed_expressions(
     git_repo: Path, expression: str
 ) -> None:
-    with pytest.raises(ReviewLedgerGitError, match="malformed Git range"):
+    with pytest.raises(VerdictLedgerGitError, match="malformed Git range"):
         capture_range(git_repo, expression)
 
 

@@ -15,8 +15,8 @@ audience: null
 scopes: []
 source_refs: []
 paths:
-  - reviewledger/storage.py
-  - reviewledger/cli.py
+  - verdictledger/storage.py
+  - verdictledger/cli.py
 issues: []
 prs: []
 sources: []

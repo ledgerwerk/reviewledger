@@ -3,10 +3,10 @@
 Taskledger support is optional. Install it with:
 
 ```bash
-python -m pip install "reviewledger[taskledger]"
+python -m pip install "verdictledger[taskledger]"
 ```
 
-Reviewledger resolves Taskledger data through its public API. The core package
+Verdictledger resolves Taskledger data through its public API. The core package
 remains usable without Taskledger.
 
 ## Select a task and plan
@@ -14,7 +14,7 @@ remains usable without Taskledger.
 A context may resolve an explicit task or the active task:
 
 ```bash
-reviewledger context create \
+verdictledger context create \
   --repo . \
   --range 'main...feature/my-change' \
   --task active \
@@ -34,7 +34,7 @@ is the intended scope.
 ## Keep requirements and claims separate
 
 The accepted plan contains requirements. Materialized task todos contain
-Taskledger claims about execution. Reviewledger exposes them as distinct
+Taskledger claims about execution. Verdictledger exposes them as distinct
 `plan-todo-*` and `todo-*` IDs. The Taskledger API does not provide a per-item
 link, so do not join records by similar wording or IDs.
 
@@ -46,4 +46,4 @@ compliance.
 
 Structured assessments use separate `plan_todos` and `task_todos` arrays. A
 task-todo row may include `claimed_status`; when supplied, it must agree with
-the pinned claim. Reviewledger fills it from the pinned context when omitted.
+the pinned claim. Verdictledger fills it from the pinned context when omitted.

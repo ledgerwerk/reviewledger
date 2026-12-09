@@ -4,8 +4,8 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import cast
 
-from reviewledger.errors import ReviewLedgerError
-from reviewledger.models import (
+from verdictledger.errors import VerdictLedgerError
+from verdictledger.models import (
     AssessmentStatus,
     FindingSeverity,
     GoalContract,
@@ -25,13 +25,13 @@ _VALIDATION_RESULTS = {"passed", "failed", "not_run"}
 
 def _mapping(value: object, location: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
-        raise ReviewLedgerError(f"assessment {location} must be an object")
+        raise VerdictLedgerError(f"assessment {location} must be an object")
     return cast(Mapping[str, object], value)
 
 
 def _string(value: object, location: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ReviewLedgerError(f"assessment {location} must be a non-empty string")
+        raise VerdictLedgerError(f"assessment {location} must be a non-empty string")
     return value
 
 
@@ -41,21 +41,21 @@ def _optional_string(value: object, location: str) -> str | None:
 
 def _string_list(value: object, location: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ReviewLedgerError(f"assessment {location} must be a list of strings")
+        raise VerdictLedgerError(f"assessment {location} must be a list of strings")
     return tuple(cast(list[str], value))
 
 
 def _rows(value: Mapping[str, object], key: str) -> list[object]:
     rows = value.get(key, [])
     if not isinstance(rows, list):
-        raise ReviewLedgerError(f"assessment {key} must be a list")
+        raise VerdictLedgerError(f"assessment {key} must be a list")
     return rows
 
 
 def _assessment(value: object, location: str) -> AssessmentStatus:
     result = _string(value, location)
     if result not in _ASSESSMENTS:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"assessment {location} has unsupported value {result!r}"
         )
     return cast(AssessmentStatus, result)
@@ -63,15 +63,15 @@ def _assessment(value: object, location: str) -> AssessmentStatus:
 
 def _require_unique(values: tuple[str, ...], location: str) -> None:
     if len(set(values)) != len(values):
-        raise ReviewLedgerError(f"assessment {location} identities must be unique")
+        raise VerdictLedgerError(f"assessment {location} identities must be unique")
 
 
 def parse_review_assessment(value: object) -> ReviewAssessment:
     data = _mapping(value, "document")
     if data.get("schema_version") != 2:
-        raise ReviewLedgerError("assessment schema_version must be 2")
+        raise VerdictLedgerError("assessment schema_version must be 2")
     if "todos" in data:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             "assessment schema v2 uses plan_todos and task_todos instead of todos"
         )
 
@@ -123,7 +123,7 @@ def parse_review_assessment(value: object) -> ReviewAssessment:
         row = _mapping(finding_value, f"findings[{index}]")
         severity = _string(row.get("severity"), f"findings[{index}].severity")
         if severity not in _SEVERITIES:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"assessment findings[{index}].severity has "
                 f"unsupported value {severity!r}"
             )
@@ -150,7 +150,7 @@ def parse_review_assessment(value: object) -> ReviewAssessment:
         row = _mapping(validation_value, f"validation[{index}]")
         result = _string(row.get("result"), f"validation[{index}].result")
         if result not in _VALIDATION_RESULTS:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"assessment validation[{index}].result has "
                 f"unsupported value {result!r}"
             )
@@ -182,7 +182,7 @@ def validate_review_assessment(
     known_criteria = {item.id for item in goal.criteria}
     unknown_criteria = {item.id for item in assessment.criteria} - known_criteria
     if unknown_criteria:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             "assessment criteria reference unknown pinned goal ID: "
             f"{min(unknown_criteria)}"
         )
@@ -190,7 +190,7 @@ def validate_review_assessment(
     known_plan_todos = {item.id for item in goal.todos}
     unknown_plan_todos = {item.id for item in assessment.plan_todos} - known_plan_todos
     if unknown_plan_todos:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             "assessment plan_todos reference unknown pinned plan todo: "
             f"{min(unknown_plan_todos)}"
         )
@@ -200,14 +200,14 @@ def validate_review_assessment(
     for item in assessment.task_todos:
         pinned = task_todos.get(item.id)
         if pinned is None:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"assessment task_todos reference unknown pinned task todo: {item.id}"
             )
         if (
             item.claimed_status is not None
             and item.claimed_status != pinned.claimed_status
         ):
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"assessment task_todos[{item.id}].claimed_status does not match "
                 "the pinned task claim"
             )

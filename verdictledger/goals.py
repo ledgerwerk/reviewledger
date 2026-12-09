@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
-from reviewledger.errors import ReviewLedgerError
-from reviewledger.models import (
+from verdictledger.errors import VerdictLedgerError
+from verdictledger.models import (
     GoalContract,
     GoalCriterion,
     GoalSource,
@@ -19,7 +19,7 @@ from reviewledger.models import (
 def _text_contract(source: GoalSource, text: str) -> GoalContract:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not normalized:
-        raise ReviewLedgerError("a goal must not be empty")
+        raise VerdictLedgerError("a goal must not be empty")
     return GoalContract(
         source=source,
         title=None,
@@ -53,9 +53,9 @@ def resolve_goal_contract(
 ) -> GoalContract:
     selected = sum((inline is not None, goal_file is not None, generic))
     if selected > 1:
-        raise ReviewLedgerError("choose only one of --goal, --goal-file, or --generic")
+        raise VerdictLedgerError("choose only one of --goal, --goal-file, or --generic")
     if selected == 0:
-        raise ReviewLedgerError("choose one of --goal, --goal-file, or --generic")
+        raise VerdictLedgerError("choose one of --goal, --goal-file, or --generic")
     if inline is not None:
         return _text_contract("inline", inline)
     if goal_file is not None:
@@ -63,7 +63,7 @@ def resolve_goal_contract(
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise ReviewLedgerError(f"unable to read goal file {path}: {exc}") from exc
+            raise VerdictLedgerError(f"unable to read goal file {path}: {exc}") from exc
         return _text_contract("file", text)
     return generic_goal_contract()
 

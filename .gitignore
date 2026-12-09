@@ -208,10 +208,10 @@ __marimo__/
 
 .codex
 
-reviewledger/_version.py
+verdictledger/_version.py
 
-context_reviewledger.md
-context_reviewledger.index.json
+context_verdictledger.md
+context_verdictledger.index.json
 *.unpack.py
 workspace/
 .taskledger/

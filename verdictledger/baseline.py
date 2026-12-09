@@ -64,7 +64,7 @@ and review scope, and forbidden paths.
 State which compatibility guarantees apply to this repository and target. Do not
 assume compatibility with development-only formats or unpublished local data unless
 a release policy or goal requires it. Record when migration work is out of scope.
-For Reviewledger's unpublished development store, a clean reset is acceptable;
+For Verdictledger's unpublished development store, a clean reset is acceptable;
 do not require migration.
 
 

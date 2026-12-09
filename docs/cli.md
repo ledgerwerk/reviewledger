@@ -1,14 +1,14 @@
 # CLI reference
 
-Run `reviewledger --help` or a subcommand's `--help` for complete argument
+Run `verdictledger --help` or a subcommand's `--help` for complete argument
 syntax. Most record commands accept `--repo` and `--json`.
 
 ## Project and storage
 
-- `reviewledger init --repo .` registers the project and initializes its
+- `verdictledger init --repo .` registers the project and initializes its
   configured data mount. Use `--data-storage` only to select an intentional
   storage policy.
-- `reviewledger path --repo .` prints the resolved data and cache paths.
+- `verdictledger path --repo .` prints the resolved data and cache paths.
 
 ## Baselines
 

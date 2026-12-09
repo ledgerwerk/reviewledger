@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from reviewledger.errors import ReviewLedgerError
-from reviewledger.goals import (
+from verdictledger.errors import VerdictLedgerError
+from verdictledger.goals import (
     deserialize_goal_contract,
     resolve_goal_contract,
     serialize_goal_contract,
 )
-from reviewledger.models import GoalContract, GoalCriterion, GoalTaskTodo, GoalTodo
+from verdictledger.models import GoalContract, GoalCriterion, GoalTaskTodo, GoalTodo
 
 
 def test_inline_goal_is_normalized_and_round_trips() -> None:
@@ -43,17 +43,17 @@ def test_generic_goal_has_no_task_contract() -> None:
 def test_goal_source_validation_rejects_conflicts_and_empty_goals(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(ReviewLedgerError, match="choose only one"):
+    with pytest.raises(VerdictLedgerError, match="choose only one"):
         resolve_goal_contract(inline="Goal", generic=True)
 
-    with pytest.raises(ReviewLedgerError, match="choose one"):
+    with pytest.raises(VerdictLedgerError, match="choose one"):
         resolve_goal_contract()
-    with pytest.raises(ReviewLedgerError, match="must not be empty"):
+    with pytest.raises(VerdictLedgerError, match="must not be empty"):
         resolve_goal_contract(inline=" \n ")
 
     empty_file = tmp_path / "empty.md"
     empty_file.write_text("\n", encoding="utf-8")
-    with pytest.raises(ReviewLedgerError, match="must not be empty"):
+    with pytest.raises(VerdictLedgerError, match="must not be empty"):
         resolve_goal_contract(goal_file=empty_file)
 
 
@@ -80,7 +80,7 @@ def test_structured_goal_models_serialize_all_criteria_and_claims() -> None:
                 source_plan_id="plan-0002",
             ),
         ),
-        files=("reviewledger/storage.py",),
+        files=("verdictledger/storage.py",),
         test_commands=("pytest tests/test_storage.py",),
         expected_outputs=("external data mount",),
         task_ref="task-0001",

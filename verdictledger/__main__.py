@@ -1,4 +1,4 @@
-from reviewledger.cli import main
+from verdictledger.cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -8,8 +8,8 @@ names, policy text, and review content with the values for your repository.
 Run from the target repository:
 
 ```bash
-reviewledger init --repo . --json
-reviewledger baseline template --output /tmp/review-baseline.md
+verdictledger init --repo . --json
+verdictledger baseline template --output /tmp/review-baseline.md
 ```
 
 Edit the template to describe the repository's review contract, severity
@@ -17,10 +17,10 @@ calibration, compatibility policy, validation expectations, and known debt.
 Validate and activate it:
 
 ```bash
-reviewledger baseline validate \
+verdictledger baseline validate \
   --body-file /tmp/review-baseline.md --json
 TARGET_BASE_SHA="$(git merge-base main feature/my-change)"
-reviewledger baseline create \
+verdictledger baseline create \
   --repo . \
   --request "Record the repository review policy." \
   --source-revision "$TARGET_BASE_SHA" \
@@ -41,7 +41,7 @@ not being evaluated.
 
 ```bash
 CONTEXT_REF="$(
-  reviewledger context create \
+  verdictledger context create \
     --repo . \
     --range 'main...feature/my-change' \
     --generic \
@@ -49,7 +49,7 @@ CONTEXT_REF="$(
     --json |
     python -c 'import json, sys; print(json.load(sys.stdin)["context_ref"])'
 )"
-reviewledger context show "$CONTEXT_REF" --repo . --json
+verdictledger context show "$CONTEXT_REF" --repo . --json
 ```
 
 Read the baseline and every evidence path shown by the context. Review the
@@ -64,7 +64,7 @@ risk. Then create the record:
 
 ```bash
 REVIEW_REF="$(
-  reviewledger review create \
+  verdictledger review create \
     --repo . \
     --context "$CONTEXT_REF" \
     --verdict request-changes \
@@ -72,7 +72,7 @@ REVIEW_REF="$(
     --json |
     python -c 'import json, sys; print(json.load(sys.stdin)["review_ref"])'
 )"
-reviewledger review show "$REVIEW_REF" --repo . --version 1 --json
+verdictledger review show "$REVIEW_REF" --repo . --version 1 --json
 ```
 
 The result includes `review_ref`, `record_path`, and `handout_path`. The record

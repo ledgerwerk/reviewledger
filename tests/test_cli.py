@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-import reviewledger.cli as cli_module
-from reviewledger.cli import build_parser, main
-from reviewledger.models import GoalContract
+import verdictledger.cli as cli_module
+from verdictledger.cli import build_parser, main
+from verdictledger.models import GoalContract
 
 from .conftest import git, seed_active_baseline
 
@@ -76,7 +76,7 @@ def test_cli_context_and_review(git_repo: Path, capsys) -> None:
         == 0
     )
     review_result = json.loads(capsys.readouterr().out)
-    assert review_result["review_ref"] == "rv:review-0001"
+    assert review_result["review_ref"] == "vl:review-0001"
     record_path = Path(review_result["record_path"])
     handout_path = Path(review_result["handout_path"])
     assert record_path.is_file()
@@ -211,13 +211,13 @@ def test_init_accepts_storage_options() -> None:
             "--data-storage",
             "project",
             "--external-root",
-            "../reviewledger-data",
+            "../verdictledger-data",
             "--local-storage-override",
         ]
     )
 
     assert args.data_storage == "project"
-    assert args.external_root == "../reviewledger-data"
+    assert args.external_root == "../verdictledger-data"
     assert args.local_storage_override is True
 
 
@@ -227,8 +227,8 @@ def test_cli_init_defaults_to_external_storage(git_repo: Path, capsys) -> None:
 
     assert Path(result["data_path"]).is_dir()
     assert Path(result["cache_path"]) != Path(result["data_path"])
-    assert (git_repo / ".ledger" / "reviewledger" / ".ledger-project.toml").is_file()
-    assert not (git_repo / ".ledger" / "reviewledger" / "data").exists()
+    assert (git_repo / ".ledger" / "verdictledger" / ".ledger-project.toml").is_file()
+    assert not (git_repo / ".ledger" / "verdictledger" / "data").exists()
     assert (git_repo.parent / "ledger" / ".ledger-store.toml").is_file()
 
     manifest = (git_repo / ".ledger" / "ledger.toml").read_text(encoding="utf-8")
@@ -869,7 +869,7 @@ def test_review_compare_filters_provenance_metrics_and_mixed_context_rejection(
                         "id": "F-001",
                         "severity": "P1",
                         "title": "Missing check",
-                        "location": "reviewledger/cli.py:10",
+                        "location": "verdictledger/cli.py:10",
                         "scenario": "Invalid input reaches the command.",
                         "impact": "The command accepts an invalid review.",
                         "required_correction": "Reject invalid input.",
@@ -879,7 +879,7 @@ def test_review_compare_filters_provenance_metrics_and_mixed_context_rejection(
                         "id": "F-002",
                         "severity": "P1",
                         "title": "Unsupported input",
-                        "location": "reviewledger/cli.py:11",
+                        "location": "verdictledger/cli.py:11",
                         "scenario": "A second invalid input reaches the command.",
                         "impact": "The command accepts another invalid review.",
                         "required_correction": "Reject the second invalid input.",
@@ -981,20 +981,20 @@ def test_review_compare_filters_provenance_metrics_and_mixed_context_rejection(
                 ],
                 "review_adjudications": [
                     {
-                        "review_ref": "rv:review-0001",
+                        "review_ref": "vl:review-0001",
                         "version": 1,
                         "finding_id": "F-001",
                         "result": "match",
                         "gold_id": "G-001",
                     },
                     {
-                        "review_ref": "rv:review-0001",
+                        "review_ref": "vl:review-0001",
                         "version": 1,
                         "finding_id": "F-002",
                         "result": "invalid",
                     },
                     {
-                        "review_ref": "rv:review-0003",
+                        "review_ref": "vl:review-0003",
                         "version": 1,
                         "finding_id": "F-001",
                         "result": "match",
@@ -1040,7 +1040,7 @@ def test_review_compare_filters_provenance_metrics_and_mixed_context_rejection(
     adjudication_metrics = comparison["adjudication_metrics"]
     assert adjudication_metrics["scored_reviews"] == 2
     assert adjudication_metrics["unscored_reviews"] == 1
-    assert adjudication_metrics["reviews_missing_assessment"] == ["rv:review-0002"]
+    assert adjudication_metrics["reviews_missing_assessment"] == ["vl:review-0002"]
     metrics = next(
         review["metrics"]
         for review in comparison["reviews"]
@@ -1142,7 +1142,7 @@ def _comparison_review(
                 {
                     "id": finding_id,
                     "severity": "P1",
-                    "location": "reviewledger/cli.py:1",
+                    "location": "verdictledger/cli.py:1",
                     "scenario": "The input triggers the issue.",
                     "validation": ["test_issue"],
                 }
@@ -1172,7 +1172,7 @@ def _comparison_adjudication(
 
 
 def test_compare_missing_assessment_metrics_are_null() -> None:
-    review = _comparison_review("rv:review-0001", "model-a", None)
+    review = _comparison_review("vl:review-0001", "model-a", None)
 
     metrics = cli_module._comparison_metrics(
         [review], _comparison_adjudication(["G-001"], [])
@@ -1189,25 +1189,25 @@ def test_compare_missing_assessment_metrics_are_null() -> None:
     }
     assert metrics["scored_reviews"] == 0
     assert metrics["unscored_reviews"] == 1
-    assert metrics["reviews_missing_assessment"] == ["rv:review-0001"]
+    assert metrics["reviews_missing_assessment"] == ["vl:review-0001"]
 
 
 def test_compare_missing_assessment_is_excluded_from_finding_stability() -> None:
-    first = _comparison_review("rv:review-0001", "model-a", ["F-001"])
-    second = _comparison_review("rv:review-0002", "model-a", ["F-009"])
-    unscored = _comparison_review("rv:review-0003", "model-a", None)
+    first = _comparison_review("vl:review-0001", "model-a", ["F-001"])
+    second = _comparison_review("vl:review-0002", "model-a", ["F-009"])
+    unscored = _comparison_review("vl:review-0003", "model-a", None)
     adjudication = _comparison_adjudication(
         ["G-001"],
         [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
                 "gold_id": "G-001",
             },
             {
-                "review_ref": "rv:review-0002",
+                "review_ref": "vl:review-0002",
                 "version": 1,
                 "finding_id": "F-009",
                 "result": "match",
@@ -1225,14 +1225,14 @@ def test_compare_missing_assessment_is_excluded_from_finding_stability() -> None
 
 def test_compare_missing_assessment_can_still_contribute_efficiency_metadata() -> None:
     scored = _comparison_review(
-        "rv:review-0001", "model-a", ["F-001"], duration_ms=1000
+        "vl:review-0001", "model-a", ["F-001"], duration_ms=1000
     )
-    unscored = _comparison_review("rv:review-0002", "model-a", None, duration_ms=3000)
+    unscored = _comparison_review("vl:review-0002", "model-a", None, duration_ms=3000)
     adjudication = _comparison_adjudication(
         ["G-001"],
         [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1248,33 +1248,33 @@ def test_compare_missing_assessment_can_still_contribute_efficiency_metadata() -
 
 def test_compare_reports_scored_and_unscored_review_counts() -> None:
     reviews = [
-        _comparison_review("rv:review-0001", "model-a", []),
-        _comparison_review("rv:review-0002", "model-b", None),
-        _comparison_review("rv:review-0003", "model-c", []),
+        _comparison_review("vl:review-0001", "model-a", []),
+        _comparison_review("vl:review-0002", "model-b", None),
+        _comparison_review("vl:review-0003", "model-c", []),
     ]
 
     metrics = cli_module._comparison_metrics(reviews, _comparison_adjudication([], []))
 
     assert metrics["scored_reviews"] == 2
     assert metrics["unscored_reviews"] == 1
-    assert metrics["reviews_missing_assessment"] == ["rv:review-0002"]
+    assert metrics["reviews_missing_assessment"] == ["vl:review-0002"]
 
 
 def test_compare_same_local_id_different_gold_findings_are_not_stable() -> None:
-    first = _comparison_review("rv:review-0001", "model-a", ["F-001"])
-    second = _comparison_review("rv:review-0002", "model-a", ["F-001"])
+    first = _comparison_review("vl:review-0001", "model-a", ["F-001"])
+    second = _comparison_review("vl:review-0002", "model-a", ["F-001"])
     adjudication = _comparison_adjudication(
         ["G-001", "G-002"],
         [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
                 "gold_id": "G-001",
             },
             {
-                "review_ref": "rv:review-0002",
+                "review_ref": "vl:review-0002",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1291,20 +1291,20 @@ def test_compare_same_local_id_different_gold_findings_are_not_stable() -> None:
 
 
 def test_compare_different_local_ids_same_gold_finding_are_stable() -> None:
-    first = _comparison_review("rv:review-0001", "model-a", ["F-001"])
-    second = _comparison_review("rv:review-0002", "model-a", ["F-003"])
+    first = _comparison_review("vl:review-0001", "model-a", ["F-001"])
+    second = _comparison_review("vl:review-0002", "model-a", ["F-003"])
     adjudication = _comparison_adjudication(
         ["G-001"],
         [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
                 "gold_id": "G-001",
             },
             {
-                "review_ref": "rv:review-0002",
+                "review_ref": "vl:review-0002",
                 "version": 1,
                 "finding_id": "F-003",
                 "result": "match",
@@ -1319,12 +1319,12 @@ def test_compare_different_local_ids_same_gold_finding_are_stable() -> None:
 
 
 def test_compare_counts_false_positives_only_when_explicitly_invalid() -> None:
-    review = _comparison_review("rv:review-0001", "model-a", ["F-001", "F-002"])
+    review = _comparison_review("vl:review-0001", "model-a", ["F-001", "F-002"])
     adjudication = _comparison_adjudication(
         ["G-001"],
         [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1339,7 +1339,7 @@ def test_compare_counts_false_positives_only_when_explicitly_invalid() -> None:
     assert review["metrics"]["unadjudicated_findings"] == 1
     adjudication["review_adjudications"].append(
         {
-            "review_ref": "rv:review-0001",
+            "review_ref": "vl:review-0001",
             "version": 1,
             "finding_id": "F-002",
             "result": "invalid",
@@ -1353,7 +1353,7 @@ def test_compare_counts_false_positives_only_when_explicitly_invalid() -> None:
 
 
 def test_blocking_detection_recall_does_not_claim_severity_accuracy() -> None:
-    review = _comparison_review("rv:review-0001", "model-a", ["F-001"])
+    review = _comparison_review("vl:review-0001", "model-a", ["F-001"])
     assessment = review["assessment"]
     assert isinstance(assessment, dict)
     assessment["findings"][0]["severity"] = "P2"
@@ -1361,7 +1361,7 @@ def test_blocking_detection_recall_does_not_claim_severity_accuracy() -> None:
         ["G-001"],
         [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1380,7 +1380,7 @@ def test_blocking_detection_recall_does_not_claim_severity_accuracy() -> None:
     [
         (
             {
-                "review_ref": "rv:review-0099",
+                "review_ref": "vl:review-0099",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1390,7 +1390,7 @@ def test_blocking_detection_recall_does_not_claim_severity_accuracy() -> None:
         ),
         (
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 2,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1400,7 +1400,7 @@ def test_blocking_detection_recall_does_not_claim_severity_accuracy() -> None:
         ),
         (
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-009",
                 "result": "match",
@@ -1413,10 +1413,10 @@ def test_blocking_detection_recall_does_not_claim_severity_accuracy() -> None:
 def test_compare_rejects_mapping_to_unknown_review_version_or_local_finding(
     mapping: dict[str, object], error: str
 ) -> None:
-    review = _comparison_review("rv:review-0001", "model-a", ["F-001"])
+    review = _comparison_review("vl:review-0001", "model-a", ["F-001"])
     adjudication = _comparison_adjudication(["G-001"], [mapping])
 
-    with pytest.raises(cli_module.ReviewLedgerError, match=error):
+    with pytest.raises(cli_module.VerdictLedgerError, match=error):
         cli_module._comparison_metrics([review], adjudication)
 
 
@@ -1429,7 +1429,7 @@ def test_load_adjudication_rejects_unknown_gold_and_duplicate_local_mapping(
         "findings": [{"id": "G-001", "severity": "P1", "title": "Issue"}],
         "review_adjudications": [
             {
-                "review_ref": "rv:review-0001",
+                "review_ref": "vl:review-0001",
                 "version": 1,
                 "finding_id": "F-001",
                 "result": "match",
@@ -1439,7 +1439,7 @@ def test_load_adjudication_rejects_unknown_gold_and_duplicate_local_mapping(
     }
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    with pytest.raises(cli_module.ReviewLedgerError, match="unknown gold finding"):
+    with pytest.raises(cli_module.VerdictLedgerError, match="unknown gold finding"):
         cli_module._load_adjudication(path)
 
     document["findings"].append(
@@ -1448,20 +1448,20 @@ def test_load_adjudication_rejects_unknown_gold_and_duplicate_local_mapping(
     document["review_adjudications"] = []
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(
-        cli_module.ReviewLedgerError, match="duplicate adjudicated finding id"
+        cli_module.VerdictLedgerError, match="duplicate adjudicated finding id"
     ):
         cli_module._load_adjudication(path)
     document["findings"] = [{"id": "G-001", "severity": "P1", "title": "Issue"}]
 
     document["review_adjudications"] = [
         {
-            "review_ref": "rv:review-0001",
+            "review_ref": "vl:review-0001",
             "version": 1,
             "finding_id": "F-001",
             "result": "invalid",
         },
         {
-            "review_ref": "rv:review-0001",
+            "review_ref": "vl:review-0001",
             "version": 1,
             "finding_id": "F-001",
             "result": "invalid",
@@ -1469,7 +1469,7 @@ def test_load_adjudication_rejects_unknown_gold_and_duplicate_local_mapping(
     ]
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    with pytest.raises(cli_module.ReviewLedgerError, match="duplicate review-local"):
+    with pytest.raises(cli_module.VerdictLedgerError, match="duplicate review-local"):
         cli_module._load_adjudication(path)
 
 
@@ -1481,7 +1481,7 @@ def test_reviewer_metadata_rejects_invalid_numeric_values() -> None:
         "--repo",
         ".",
         "--context",
-        "rv:context-0001",
+        "vl:context-0001",
         "--verdict",
         "accept",
         "--body",
@@ -1499,7 +1499,7 @@ def test_reviewer_metadata_rejects_invalid_numeric_values() -> None:
 
     for flag, value in invalid_values:
         args = parser.parse_args([*base_args, f"{flag}={value}"])
-        with pytest.raises(cli_module.ReviewLedgerError, match="must be"):
+        with pytest.raises(cli_module.VerdictLedgerError, match="must be"):
             cli_module._reviewer_metadata(args)
 
 

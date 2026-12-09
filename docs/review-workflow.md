@@ -1,6 +1,6 @@
 # Review workflow
 
-Reviewledger stores inputs and results. The reviewer, either a human or an
+Verdictledger stores inputs and results. The reviewer, either a human or an
 agent harness, performs the reasoning. The CLI does not call an LLM or infer
 findings from prose.
 

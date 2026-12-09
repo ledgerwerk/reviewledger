@@ -7,17 +7,17 @@ from pathlib import Path
 import pytest
 from ledgercore import read_front_matter_document
 
-from reviewledger.baseline import (
+from verdictledger.baseline import (
     BASELINE_SECTIONS,
     baseline_template,
     validate_baseline,
 )
-from reviewledger.cli import main
-from reviewledger.errors import ReviewLedgerStorageError
-from reviewledger.git import capture_worktree, repository_head
-from reviewledger.goals import generic_goal_contract
-from reviewledger.project import initialize_project
-from reviewledger.storage import ArtifactStore, _canonical_markdown_body
+from verdictledger.cli import main
+from verdictledger.errors import VerdictLedgerStorageError
+from verdictledger.git import capture_worktree, repository_head
+from verdictledger.goals import generic_goal_contract
+from verdictledger.project import initialize_project
+from verdictledger.storage import ArtifactStore, _canonical_markdown_body
 
 from .conftest import git
 
@@ -234,7 +234,7 @@ def test_baseline_rejects_sources_added_after_policy_revision(git_repo: Path) ->
     store = ArtifactStore(paths.data_path, cache_root=paths.cache_path)
 
     with pytest.raises(
-        ReviewLedgerStorageError, match="unavailable at source revision"
+        VerdictLedgerStorageError, match="unavailable at source revision"
     ):
         store.create_baseline(
             request="Learn only pre-existing policy.",

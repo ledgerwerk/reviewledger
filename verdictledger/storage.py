@@ -1,4 +1,4 @@
-"""Persistent Reviewledger contexts, snapshots, baselines, and review versions."""
+"""Persistent Verdictledger contexts, snapshots, baselines, and review versions."""
 
 from __future__ import annotations
 
@@ -22,16 +22,16 @@ from ledgercore import (
     write_json,
 )
 
-from reviewledger.assessments import (
+from verdictledger.assessments import (
     parse_review_assessment,
     serialize_review_assessment,
     validate_review_assessment,
 )
-from reviewledger.baseline import validate_baseline
-from reviewledger.errors import ReviewLedgerError, ReviewLedgerStorageError
-from reviewledger.git import git_blob_descriptor, read_git_blob, render_target_evidence
-from reviewledger.goals import deserialize_goal_contract, serialize_goal_contract
-from reviewledger.models import (
+from verdictledger.baseline import validate_baseline
+from verdictledger.errors import VerdictLedgerError, VerdictLedgerStorageError
+from verdictledger.git import git_blob_descriptor, read_git_blob, render_target_evidence
+from verdictledger.goals import deserialize_goal_contract, serialize_goal_contract
+from verdictledger.models import (
     ChangeCapture,
     GitTarget,
     GoalContract,
@@ -40,7 +40,7 @@ from reviewledger.models import (
     Verdict,
 )
 
-LEDGER_CODE = "rv"
+LEDGER_CODE = "vl"
 
 
 def _ref(local_id: str) -> str:
@@ -52,7 +52,7 @@ def _local_id(value: str, expected_kind: str) -> str:
     if token.startswith(f"{LEDGER_CODE}:"):
         token = token.split(":", 1)[1]
     if not token.startswith(f"{expected_kind}-"):
-        raise ReviewLedgerStorageError(
+        raise VerdictLedgerStorageError(
             f"expected {expected_kind} reference, got {value!r}"
         )
     return token
@@ -84,7 +84,7 @@ def _atomic_write_bytes(path: Path, content: bytes) -> None:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        raise ReviewLedgerStorageError(f"unable to write {path}: {exc}") from exc
+        raise VerdictLedgerStorageError(f"unable to write {path}: {exc}") from exc
 
 
 def _claim_directory(parent: Path, kind: str) -> tuple[str, Path]:
@@ -97,22 +97,22 @@ def _claim_directory(parent: Path, kind: str) -> tuple[str, Path]:
         except FileExistsError:
             continue
         except OSError as exc:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"unable to allocate {kind} record: {exc}"
             ) from exc
         return local_id, path
-    raise ReviewLedgerStorageError(f"unable to allocate {kind} record")
+    raise VerdictLedgerStorageError(f"unable to allocate {kind} record")
 
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         return cast(dict[str, Any], load_json_object(path))
     except Exception as exc:
-        raise ReviewLedgerStorageError(f"unable to read {path}: {exc}") from exc
+        raise VerdictLedgerStorageError(f"unable to read {path}: {exc}") from exc
 
 
 class ArtifactStore:
-    """File-backed reviewledger data store rooted at one resolved mount."""
+    """File-backed verdictledger data store rooted at one resolved mount."""
 
     def __init__(self, root: Path, *, cache_root: Path | None = None) -> None:
         self.root = root.resolve()
@@ -120,14 +120,14 @@ class ArtifactStore:
             cache_root.resolve()
             if cache_root is not None
             else Path(tempfile.gettempdir())
-            / "reviewledger-cache"
+            / "verdictledger-cache"
             / _sha256(str(self.root).encode("utf-8"))
         )
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise ReviewLedgerStorageError(
-                f"unable to create reviewledger data directory {self.root}: {exc}"
+            raise VerdictLedgerStorageError(
+                f"unable to create verdictledger data directory {self.root}: {exc}"
             ) from exc
 
         self.references = self.root / "references"
@@ -141,7 +141,7 @@ class ArtifactStore:
         local_id = _local_id(value, kind)
         path = area / local_id
         if not path.is_dir():
-            raise ReviewLedgerStorageError(f"unknown {kind} record: {value}")
+            raise VerdictLedgerStorageError(f"unknown {kind} record: {value}")
         return path
 
     def _baseline_state_path(self) -> Path:
@@ -156,11 +156,11 @@ class ArtifactStore:
 
             document = parse(path.read_text(encoding="utf-8"))
         except Exception as exc:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"unable to read baseline state {path}: {exc}"
             ) from exc
         if document.get("schema_version") != 1:
-            raise ReviewLedgerStorageError(f"invalid baseline state {path}")
+            raise VerdictLedgerStorageError(f"invalid baseline state {path}")
         return {
             "schema_version": 1,
             "active_ref": document.get("active_baseline"),
@@ -194,7 +194,7 @@ class ArtifactStore:
         canonical_body = _canonical_markdown_body(body)
         errors = validate_baseline(canonical_body)
         if errors:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 "invalid baseline body: " + "; ".join(errors)
             )
         supersedes_ref = None
@@ -209,7 +209,7 @@ class ArtifactStore:
             if descriptor["kind"] == "snapshot":
                 current_target = git_blob_descriptor(path, "HEAD", repository=root)
                 if current_target is not None:
-                    raise ReviewLedgerStorageError(
+                    raise VerdictLedgerStorageError(
                         f"tracked baseline source {path} is unavailable at "
                         f"source revision {repository_head}"
                     )
@@ -254,7 +254,7 @@ class ArtifactStore:
         try:
             atomic_create_text(path, text)
         except Exception as exc:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"unable to create baseline document {path}: {exc}"
             ) from exc
         if activate:
@@ -264,15 +264,15 @@ class ArtifactStore:
     def baseline(self, value: str) -> dict[str, Any]:
         path = self._baseline_path(value)
         if not path.is_file():
-            raise ReviewLedgerStorageError(f"unknown baseline record: {value}")
+            raise VerdictLedgerStorageError(f"unknown baseline record: {value}")
         try:
             metadata, body = read_front_matter_document(path)
         except Exception as exc:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"unable to read baseline document {path}: {exc}"
             ) from exc
         if _sha256(body.encode("utf-8")) != metadata.get("body_sha256"):
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"baseline document hash does not match metadata: {path}"
             )
         return metadata
@@ -296,7 +296,7 @@ class ArtifactStore:
             try:
                 metadata, _body = read_front_matter_document(path)
             except Exception as exc:
-                raise ReviewLedgerStorageError(
+                raise VerdictLedgerStorageError(
                     f"unable to read baseline document {path}: {exc}"
                 ) from exc
             records.append(
@@ -325,7 +325,7 @@ class ArtifactStore:
                 try:
                     relative = validate_relative_posix_path(item.relative_path)
                 except Exception as exc:
-                    raise ReviewLedgerStorageError(
+                    raise VerdictLedgerStorageError(
                         f"unsafe untracked path {item.relative_path!r}: {exc}"
                     ) from exc
                 _atomic_write_bytes(untracked_dir / relative, item.content)
@@ -361,7 +361,7 @@ class ArtifactStore:
     def _context_baseline_ref(self, value: str | None) -> str:
         baseline_ref = value if value is not None else self.active_baseline_ref()
         if baseline_ref is None:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 "no active baseline exists; activate a baseline "
                 "or pass an explicit baseline"
             )
@@ -389,7 +389,7 @@ class ArtifactStore:
             try:
                 content = path.read_bytes()
             except OSError as exc:
-                raise ReviewLedgerStorageError(
+                raise VerdictLedgerStorageError(
                     f"unable to read reference {path}: {exc}"
                 ) from exc
             if content == read_git_blob(descriptor, repository=repository_root):
@@ -398,7 +398,7 @@ class ArtifactStore:
             try:
                 content = path.read_bytes()
             except OSError as exc:
-                raise ReviewLedgerStorageError(
+                raise VerdictLedgerStorageError(
                     f"unable to read reference {path}: {exc}"
                 ) from exc
         reference_id, directory = _claim_directory(self.references, "reference")
@@ -514,14 +514,14 @@ class ArtifactStore:
             )
             snapshot_metadata = _read_json(snapshot_dir / "metadata.json")
             if snapshot_metadata.get("schema_version") != 2:
-                raise ReviewLedgerStorageError(
+                raise VerdictLedgerStorageError(
                     "unsupported worktree snapshot metadata schema"
                 )
             patch_path = snapshot_dir / "patch.diff"
             if _sha256(patch_path.read_bytes()) != snapshot_metadata.get(
                 "patch_sha256"
             ):
-                raise ReviewLedgerStorageError(
+                raise VerdictLedgerStorageError(
                     f"worktree patch hash mismatch: {patch_path}"
                 )
             for name in ("status", "stat", "commits"):
@@ -529,13 +529,13 @@ class ArtifactStore:
                 if _sha256(evidence_path.read_bytes()) != snapshot_metadata.get(
                     f"{name}_sha256"
                 ):
-                    raise ReviewLedgerStorageError(
+                    raise VerdictLedgerStorageError(
                         f"worktree {name} hash mismatch: {evidence_path}"
                     )
             for item in snapshot_metadata.get("files", []):
                 file_path = snapshot_dir / "untracked" / str(item["path"])
                 if _sha256(file_path.read_bytes()) != item.get("sha256"):
-                    raise ReviewLedgerStorageError(
+                    raise VerdictLedgerStorageError(
                         f"worktree snapshot file hash mismatch: {file_path}"
                     )
             paths.update(
@@ -573,11 +573,11 @@ class ArtifactStore:
                 snapshot_path = self.root / str(descriptor["snapshot_path"])
                 reference_content = snapshot_path.read_bytes()
                 if _sha256(reference_content) != descriptor.get("sha256"):
-                    raise ReviewLedgerStorageError(
+                    raise VerdictLedgerStorageError(
                         f"reference snapshot hash mismatch: {snapshot_path}"
                     )
             else:
-                raise ReviewLedgerStorageError("unknown reference descriptor kind")
+                raise VerdictLedgerStorageError("unknown reference descriptor kind")
             reference_dir.mkdir(parents=True, exist_ok=True)
             filename = Path(str(descriptor.get("path") or "reference.bin")).name
             materialized = reference_dir / f"{number:04d}-{filename}"
@@ -632,7 +632,7 @@ class ArtifactStore:
         if assessment is not None:
             goal_value = context.get("goal")
             if not isinstance(goal_value, dict):
-                raise ReviewLedgerError("review context goal must be an object")
+                raise VerdictLedgerError("review context goal must be an object")
             assessment = validate_review_assessment(
                 assessment, deserialize_goal_contract(goal_value)
             )
@@ -698,7 +698,7 @@ class ArtifactStore:
         try:
             atomic_create_text(path, text)
         except Exception as exc:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"unable to create review version {path}: {exc}"
             ) from exc
         if assessment is not None:
@@ -717,7 +717,7 @@ class ArtifactStore:
                     + "\n",
                 )
             except Exception as exc:
-                raise ReviewLedgerStorageError(
+                raise VerdictLedgerStorageError(
                     f"review version {path} was persisted but assessment sidecar "
                     f"{sidecar_path} could not be written: {exc}"
                 ) from exc
@@ -732,7 +732,7 @@ class ArtifactStore:
         selected = (versions[-1] if versions else 0) if version is None else version
         path = self._version_path(directory, review_id, selected)
         if not path.is_file():
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"review {review_id} has no version {selected}"
             )
         metadata, body = read_front_matter_document(path)
@@ -748,17 +748,17 @@ class ArtifactStore:
         try:
             document = json.loads(sidecar_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"unable to read review assessment {sidecar_path}: {exc}"
             ) from exc
         if not isinstance(document, dict):
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 f"review assessment must be a JSON object: {sidecar_path}"
             )
         try:
             parse_review_assessment(document)
-        except ReviewLedgerError as exc:
-            raise ReviewLedgerStorageError(
+        except VerdictLedgerError as exc:
+            raise VerdictLedgerStorageError(
                 f"invalid review assessment {sidecar_path}: {exc}"
             ) from exc
         expected_identity = {
@@ -770,7 +770,7 @@ class ArtifactStore:
         if any(
             document.get(key) != expected for key, expected in expected_identity.items()
         ):
-            raise ReviewLedgerStorageError(
+            raise VerdictLedgerStorageError(
                 "review assessment identity does not match canonical review: "
                 f"{sidecar_path}"
             )

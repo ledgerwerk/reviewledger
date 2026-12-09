@@ -18,34 +18,34 @@ from ledgercore import (
     atomic_write_text,
 )
 
-from reviewledger import __version__
-from reviewledger.assessments import parse_review_assessment
-from reviewledger.baseline import baseline_template, validate_baseline
-from reviewledger.errors import ReviewLedgerError
-from reviewledger.git import (
+from verdictledger import __version__
+from verdictledger.assessments import parse_review_assessment
+from verdictledger.baseline import baseline_template, validate_baseline
+from verdictledger.errors import VerdictLedgerError
+from verdictledger.git import (
     capture_branch,
     capture_range,
     capture_revision,
     capture_worktree,
     repository_head,
 )
-from reviewledger.goals import deserialize_goal_contract, resolve_goal_contract
-from reviewledger.handout_names import is_review_handout_name
-from reviewledger.models import (
+from verdictledger.goals import deserialize_goal_contract, resolve_goal_contract
+from verdictledger.handout_names import is_review_handout_name
+from verdictledger.models import (
     GitTarget,
     GoalContract,
     ReviewAssessment,
     ReviewerMetadata,
     Verdict,
 )
-from reviewledger.project import (
+from verdictledger.project import (
     DEFAULT_DATA_STORAGE,
     DEFAULT_EXTERNAL_ROOT,
     initialize_project,
     load_project_paths,
 )
-from reviewledger.storage import ArtifactStore
-from reviewledger.taskledger_adapter import resolve_task_goal
+from verdictledger.storage import ArtifactStore
+from verdictledger.taskledger_adapter import resolve_task_goal
 
 VERDICTS = ("accept", "request-changes", "blocked", "needs-review")
 
@@ -65,7 +65,7 @@ def _request_text(args: argparse.Namespace) -> str:
         try:
             return Path(args.request_file).read_text(encoding="utf-8")
         except OSError as exc:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"unable to read request file {args.request_file}: {exc}"
             ) from exc
     return ""
@@ -78,10 +78,10 @@ def _body_text(args: argparse.Namespace) -> str:
         try:
             return Path(args.body_file).read_text(encoding="utf-8")
         except OSError as exc:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"unable to read body file {args.body_file}: {exc}"
             ) from exc
-    raise ReviewLedgerError("a review body or body file is required")
+    raise VerdictLedgerError("a review body or body file is required")
 
 
 def _reference_paths(values: Sequence[str], root: Path) -> list[Path]:
@@ -92,7 +92,7 @@ def _reference_paths(values: Sequence[str], root: Path) -> list[Path]:
             candidate = root / candidate
         candidate = candidate.resolve()
         if not candidate.is_file():
-            raise ReviewLedgerError(f"reference file does not exist: {value}")
+            raise VerdictLedgerError(f"reference file does not exist: {value}")
         paths.append(candidate)
     return paths
 
@@ -119,13 +119,13 @@ def _export_handout(
     output: str | None,
 ) -> Path:
     if not is_review_handout_name(canonical_path.name):
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unexpected canonical review handout filename: {canonical_path.name}"
         )
     try:
         canonical_bytes = canonical_path.read_bytes()
     except OSError as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to read canonical review record {canonical_path}: {exc}"
         ) from exc
 
@@ -144,7 +144,7 @@ def _export_handout(
     if destination.exists():
         if destination.is_file() and destination.read_bytes() == canonical_bytes:
             return destination
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"handout export collision: {destination} already exists with "
             "different content"
         )
@@ -156,7 +156,7 @@ def _export_handout(
     except Exception as exc:
         if destination.is_file() and destination.read_bytes() == canonical_bytes:
             return destination
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to export handout to {destination}: {exc}"
         ) from exc
     return destination
@@ -176,10 +176,10 @@ def _export_persisted_handout(
             project_root=project_root,
             output=output,
         )
-    except ReviewLedgerError as exc:
-        raise ReviewLedgerError(
+    except VerdictLedgerError as exc:
+        raise VerdictLedgerError(
             f"{exc}. Review {review_ref} v{version} was already persisted at "
-            f"{canonical_path}; retry with `reviewledger review export {review_ref} "
+            f"{canonical_path}; retry with `verdictledger review export {review_ref} "
             f"--version {version} --repo {project_root}`."
         ) from exc
 
@@ -207,9 +207,9 @@ def _reviewer_metadata(args: argparse.Namespace) -> ReviewerMetadata | None:
     }
     for flag, value in numeric_values.items():
         if value is not None and value < 0:
-            raise ReviewLedgerError(f"{flag} must be non-negative")
+            raise VerdictLedgerError(f"{flag} must be non-negative")
     if args.reviewer_cost_usd is not None and not math.isfinite(args.reviewer_cost_usd):
-        raise ReviewLedgerError("--reviewer-cost-usd must be finite")
+        raise VerdictLedgerError("--reviewer-cost-usd must be finite")
     if not any(value is not None for value in values):
         return None
     return ReviewerMetadata(
@@ -235,7 +235,7 @@ def _assessment_file(args: argparse.Namespace) -> ReviewAssessment | None:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to read assessment file {path}: {exc}"
         ) from exc
     return parse_review_assessment(value)
@@ -258,11 +258,11 @@ def _context_create(args: argparse.Namespace) -> int:
     goal = _goal_contract_from_args(args, root)
     refs = _reference_paths(args.ref, root)
     if args.range is not None and args.base is not None:
-        raise ReviewLedgerError("--base cannot be used with --range")
+        raise VerdictLedgerError("--base cannot be used with --range")
     if args.base is not None and args.revision is None and args.branch is None:
-        raise ReviewLedgerError("--base requires --revision or --branch")
+        raise VerdictLedgerError("--base requires --revision or --branch")
     if args.branch is not None and args.base is None:
-        raise ReviewLedgerError("--branch requires --base")
+        raise VerdictLedgerError("--branch requires --base")
     if args.revision is not None:
         capture = capture_revision(root, args.revision, base_revision=args.base)
     elif args.range is not None:
@@ -373,7 +373,7 @@ def _review_revise(args: argparse.Namespace) -> int:
         )
     )
     if args.clear_ref and args.ref:
-        raise ReviewLedgerError("--clear-ref cannot be combined with --ref")
+        raise VerdictLedgerError("--clear-ref cannot be combined with --ref")
     refs = _reference_paths(args.ref, root)
     retained_reference_descriptors = (
         cast(list[dict[str, Any]], previous_context.get("reference_descriptors", []))
@@ -385,11 +385,11 @@ def _review_revise(args: argparse.Namespace) -> int:
     if baseline_ref is None:
         baseline_ref = str(previous_context["baseline_ref"])
     if args.range is not None and args.base is not None:
-        raise ReviewLedgerError("--base cannot be used with --range")
+        raise VerdictLedgerError("--base cannot be used with --range")
     if args.base is not None and args.revision is None and args.branch is None:
-        raise ReviewLedgerError("--base requires --revision or --branch")
+        raise VerdictLedgerError("--base requires --revision or --branch")
     if args.branch is not None and args.base is None:
-        raise ReviewLedgerError("--branch requires --base")
+        raise VerdictLedgerError("--branch requires --base")
     if args.revision is not None:
         capture = capture_revision(root, args.revision, base_revision=args.base)
         context_ref = store.create_context_from_capture(
@@ -558,25 +558,29 @@ def _adjudication_findings(
     value: object,
 ) -> tuple[list[dict[str, str]], set[str]]:
     if not isinstance(value, list):
-        raise ReviewLedgerError("adjudication findings must be a list")
+        raise VerdictLedgerError("adjudication findings must be a list")
     normalized: list[dict[str, str]] = []
     gold_ids: set[str] = set()
     for index, finding in enumerate(value):
         if not isinstance(finding, dict):
-            raise ReviewLedgerError(f"adjudication findings[{index}] must be an object")
+            raise VerdictLedgerError(
+                f"adjudication findings[{index}] must be an object"
+            )
         finding_id = finding.get("id")
         severity = finding.get("severity")
         title = finding.get("title")
         if not isinstance(finding_id, str) or not finding_id.strip():
-            raise ReviewLedgerError(f"adjudication findings[{index}].id is required")
+            raise VerdictLedgerError(f"adjudication findings[{index}].id is required")
         if finding_id in gold_ids:
-            raise ReviewLedgerError(f"duplicate adjudicated finding id: {finding_id}")
+            raise VerdictLedgerError(f"duplicate adjudicated finding id: {finding_id}")
         if not isinstance(severity, str) or severity not in {"P0", "P1", "P2", "P3"}:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication findings[{index}].severity must be P0, P1, P2, or P3"
             )
         if not isinstance(title, str) or not title.strip():
-            raise ReviewLedgerError(f"adjudication findings[{index}].title is required")
+            raise VerdictLedgerError(
+                f"adjudication findings[{index}].title is required"
+            )
         gold_ids.add(finding_id)
         normalized.append({"id": finding_id, "severity": severity, "title": title})
     return normalized, gold_ids
@@ -584,12 +588,12 @@ def _adjudication_findings(
 
 def _adjudication_mappings(value: object, gold_ids: set[str]) -> list[dict[str, Any]]:
     if not isinstance(value, list):
-        raise ReviewLedgerError("adjudication review_adjudications must be a list")
+        raise VerdictLedgerError("adjudication review_adjudications must be a list")
     normalized: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
     for index, mapping in enumerate(value):
         if not isinstance(mapping, dict):
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication review_adjudications[{index}] must be an object"
             )
         review_ref = mapping.get("review_ref")
@@ -597,43 +601,43 @@ def _adjudication_mappings(value: object, gold_ids: set[str]) -> list[dict[str, 
         finding_id = mapping.get("finding_id")
         result = mapping.get("result")
         if not isinstance(review_ref, str) or not review_ref.strip():
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication review_adjudications[{index}].review_ref is required"
             )
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication review_adjudications[{index}].version must be "
                 "a positive integer"
             )
         if not isinstance(finding_id, str) or not finding_id.strip():
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication review_adjudications[{index}].finding_id is required"
             )
         if not isinstance(result, str) or result not in {"match", "invalid"}:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication review_adjudications[{index}].result must be "
                 "match or invalid"
             )
         mapping_key = (review_ref, version, finding_id)
         if mapping_key in seen:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 "duplicate review-local adjudication mapping: "
                 f"{review_ref} v{version} {finding_id}"
             )
         gold_id = mapping.get("gold_id")
         if result == "match":
             if not isinstance(gold_id, str) or not gold_id:
-                raise ReviewLedgerError(
+                raise VerdictLedgerError(
                     f"adjudication review_adjudications[{index}].gold_id is "
                     "required for match"
                 )
             if gold_id not in gold_ids:
-                raise ReviewLedgerError(
+                raise VerdictLedgerError(
                     f"adjudication review_adjudications[{index}] references "
                     f"unknown gold finding: {gold_id}"
                 )
         elif "gold_id" in mapping:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication review_adjudications[{index}].gold_id is "
                 "only valid for match"
             )
@@ -654,23 +658,23 @@ def _load_adjudication(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to read adjudication file {path}: {exc}"
         ) from exc
     if not isinstance(value, dict) or value.get("schema_version") != 2:
-        raise ReviewLedgerError("adjudication file schema_version must be 2")
+        raise VerdictLedgerError("adjudication file schema_version must be 2")
     findings, gold_ids = _adjudication_findings(value.get("findings"))
     mappings = _adjudication_mappings(value.get("review_adjudications"), gold_ids)
     criteria = value.get("mandatory_criteria", [])
     if not isinstance(criteria, list) or not all(
         isinstance(item, str) and item.strip() for item in criteria
     ):
-        raise ReviewLedgerError("adjudication mandatory_criteria must contain strings")
+        raise VerdictLedgerError("adjudication mandatory_criteria must contain strings")
     if len(set(criteria)) != len(criteria):
-        raise ReviewLedgerError("adjudication mandatory_criteria must be unique")
+        raise VerdictLedgerError("adjudication mandatory_criteria must be unique")
     expected_verdict = value.get("expected_verdict")
     if expected_verdict is not None and expected_verdict not in VERDICTS:
-        raise ReviewLedgerError("adjudication expected_verdict is invalid")
+        raise VerdictLedgerError("adjudication expected_verdict is invalid")
     return {
         "schema_version": 2,
         "findings": findings,
@@ -701,17 +705,17 @@ def _comparison_metrics(
         review_ref = mapping["review_ref"]
         review = reviews_by_ref.get(review_ref)
         if review is None:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication references unselected or unknown review: {review_ref}"
             )
         if mapping["version"] != review["version"]:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication references unknown version: {review_ref} "
                 f"v{mapping['version']} (selected v{review['version']})"
             )
         assessment = review.get("assessment")
         if not isinstance(assessment, dict):
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication references unknown local finding: {review_ref} "
                 f"v{review['version']} {mapping['finding_id']}"
             )
@@ -720,7 +724,7 @@ def _comparison_metrics(
         }
         finding_id = mapping["finding_id"]
         if finding_id not in reported_by_id:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"adjudication references unknown local finding: {review_ref} "
                 f"v{review['version']} {finding_id}"
             )
@@ -736,7 +740,7 @@ def _comparison_metrics(
         assessment = review.get("assessment")
         assessment_available = assessment is not None
         if assessment is not None and not isinstance(assessment, dict):
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"review assessment must be an object: {review['review_ref']}"
             )
         if isinstance(assessment, dict):
@@ -935,7 +939,7 @@ def _write_comparison_report(
     if destination.exists():
         if destination.is_file() and destination.read_text(encoding="utf-8") == report:
             return destination
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"comparison export collision: {destination} already exists with "
             "different content"
         )
@@ -945,7 +949,7 @@ def _write_comparison_report(
     except Exception as exc:
         if destination.is_file() and destination.read_text(encoding="utf-8") == report:
             return destination
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to write comparison report {destination}: {exc}"
         ) from exc
     return destination
@@ -962,15 +966,15 @@ def _review_compare(args: argparse.Namespace) -> int:
     ]
     reviews: list[dict[str, Any]] = []
     if len(selected_refs) != len(set(selected_refs)):
-        raise ReviewLedgerError("comparison review refs must be unique")
+        raise VerdictLedgerError("comparison review refs must be unique")
     if len(selected_refs) < 2:
-        raise ReviewLedgerError("comparison requires at least two unique reviews")
+        raise VerdictLedgerError("comparison requires at least two unique reviews")
     for review_ref in selected_refs:
         record = records_by_ref.get(review_ref)
         if record is None:
-            raise ReviewLedgerError(f"unknown review record: {review_ref}")
+            raise VerdictLedgerError(f"unknown review record: {review_ref}")
         if record.get("context_ref") != args.context:
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 f"cannot compare mixed contexts: {review_ref} uses "
                 f"{record.get('context_ref')}, requested {args.context}"
             )
@@ -1100,7 +1104,7 @@ def _baseline_template(args: argparse.Namespace) -> int:
     try:
         atomic_write_text(output, body)
     except (AtomicWriteError, OSError) as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to write baseline template {output}: {exc}"
         ) from exc
     _emit(
@@ -1116,7 +1120,7 @@ def _baseline_validate(args: argparse.Namespace) -> int:
     try:
         body = body_path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to read baseline body {body_path}: {exc}"
         ) from exc
     errors = validate_baseline(body)
@@ -1139,12 +1143,12 @@ def _baseline_record(args: argparse.Namespace, *, supersedes: str | None = None)
     try:
         body = body_path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to read baseline body {body_path}: {exc}"
         ) from exc
     errors = validate_baseline(body)
     if errors:
-        raise ReviewLedgerError("invalid baseline body: " + "; ".join(errors))
+        raise VerdictLedgerError("invalid baseline body: " + "; ".join(errors))
 
     source_revision = args.source_revision or repository_head(root)
     baseline_ref = store.create_baseline(
@@ -1179,11 +1183,11 @@ def _baseline_revise(args: argparse.Namespace) -> int:
 
 def _baseline_show(args: argparse.Namespace) -> int:
     if args.active and args.baseline is not None:
-        raise ReviewLedgerError("provide a baseline reference or --active, not both")
+        raise VerdictLedgerError("provide a baseline reference or --active, not both")
     store, _root = _store(Path(args.repo))
     baseline_ref = store.active_baseline_ref() if args.active else args.baseline
     if baseline_ref is None:
-        raise ReviewLedgerError("no active baseline exists")
+        raise VerdictLedgerError("no active baseline exists")
     bundle = store.baseline_bundle(baseline_ref)
     if args.json:
         _emit(
@@ -1247,7 +1251,7 @@ def _init(args: argparse.Namespace) -> int:
     _emit(
         data,
         json_output=args.json,
-        human=f"Initialized reviewledger at {paths.data_path}",
+        human=f"Initialized verdictledger at {paths.data_path}",
     )
     return 0
 
@@ -1317,7 +1321,7 @@ def _goal_contract_from_args(
             use_latest_plan=args.use_latest_plan,
         )
     if args.plan_version is not None or args.use_latest_plan:
-        raise ReviewLedgerError("--plan-version and --use-latest-plan require --task")
+        raise VerdictLedgerError("--plan-version and --use-latest-plan require --task")
     return resolve_goal_contract(
         inline=args.goal,
         goal_file=args.goal_file,
@@ -1378,11 +1382,11 @@ def _add_baseline_record_options(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="reviewledger")
+    parser = argparse.ArgumentParser(prog="verdictledger")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    init_parser = sub.add_parser("init", help="register and initialize reviewledger")
+    init_parser = sub.add_parser("init", help="register and initialize verdictledger")
     _add_common(init_parser)
     init_parser.add_argument("--project-name")
     init_parser.add_argument(
@@ -1558,9 +1562,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.handler(args))
-    except ReviewLedgerError as exc:
-        print(f"reviewledger: {exc}", file=sys.stderr)
+    except VerdictLedgerError as exc:
+        print(f"verdictledger: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001
-        print(f"reviewledger: unexpected error: {exc}", file=sys.stderr)
+        print(f"verdictledger: unexpected error: {exc}", file=sys.stderr)
         return 2

@@ -7,9 +7,9 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-from reviewledger.errors import ReviewLedgerGitError
-from reviewledger.handout_names import is_review_handout_name
-from reviewledger.models import CapturedFile, ChangeCapture, GitTarget
+from verdictledger.errors import VerdictLedgerGitError
+from verdictledger.handout_names import is_review_handout_name
+from verdictledger.models import CapturedFile, ChangeCapture, GitTarget
 
 
 def _git(
@@ -28,10 +28,10 @@ def _git(
             errors="replace",
         )
     except OSError as exc:
-        raise ReviewLedgerGitError(f"unable to execute git: {exc}") from exc
+        raise VerdictLedgerGitError(f"unable to execute git: {exc}") from exc
     if result.returncode not in allowed_returncodes:
         detail = result.stderr.strip() or result.stdout.strip() or "git failed"
-        raise ReviewLedgerGitError(f"{' '.join(command)}: {detail}")
+        raise VerdictLedgerGitError(f"{' '.join(command)}: {detail}")
     return result.stdout
 
 
@@ -40,7 +40,7 @@ def find_repository_root(start: Path) -> Path:
     candidate = start if start.is_dir() else start.parent
     output = _git(candidate, ["rev-parse", "--show-toplevel"]).strip()
     if not output:
-        raise ReviewLedgerGitError(f"no Git repository found from {start}")
+        raise VerdictLedgerGitError(f"no Git repository found from {start}")
     return Path(output).resolve()
 
 
@@ -49,7 +49,7 @@ def repository_head(repository: Path) -> str:
     root = find_repository_root(repository)
     head = _git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).strip()
     if not head:
-        raise ReviewLedgerGitError(f"repository has no current commit: {root}")
+        raise VerdictLedgerGitError(f"repository has no current commit: {root}")
     return head
 
 
@@ -81,7 +81,7 @@ def _parse_range(expression: str) -> tuple[str, str, bool]:
             or ".." in base_ref
             or ".." in head_ref
         ):
-            raise ReviewLedgerGitError(
+            raise VerdictLedgerGitError(
                 f"malformed Git range expression: {expression!r}"
             )
         return base_ref, head_ref, True
@@ -93,11 +93,11 @@ def _parse_range(expression: str) -> tuple[str, str, bool]:
             or base_ref.endswith(".")
             or head_ref.startswith(".")
         ):
-            raise ReviewLedgerGitError(
+            raise VerdictLedgerGitError(
                 f"malformed Git range expression: {expression!r}"
             )
         return base_ref, head_ref, False
-    raise ReviewLedgerGitError(f"malformed Git range expression: {expression!r}")
+    raise VerdictLedgerGitError(f"malformed Git range expression: {expression!r}")
 
 
 def _committed_artifacts(root: Path, base: str, head: str) -> tuple[str, str, str, str]:
@@ -144,7 +144,7 @@ def capture_revision(
         ["show", "-s", "--format=%H%n%P%n%an%n%aI%n%s", full],
     ).splitlines()
     if len(info) < 5:
-        raise ReviewLedgerGitError(f"unable to read commit metadata for {revision}")
+        raise VerdictLedgerGitError(f"unable to read commit metadata for {revision}")
     parents = info[1].split()
     base: str | None
     base_ref: str | None
@@ -282,13 +282,13 @@ def _read_untracked(root: Path, relative: str) -> CapturedFile:
     try:
         return CapturedFile(relative_path=relative, content=path.read_bytes())
     except OSError as exc:
-        raise ReviewLedgerGitError(
+        raise VerdictLedgerGitError(
             f"unable to read untracked file {relative}: {exc}"
         ) from exc
 
 
 def _worktree_pathspecs(root: Path, exclude_paths: Iterable[Path]) -> list[str]:
-    excludes = {".ledger/ledger.toml", ".ledger/reviewledger/**"}
+    excludes = {".ledger/ledger.toml", ".ledger/verdictledger/**"}
     for path in exclude_paths:
         resolved = path.resolve()
         try:
@@ -317,7 +317,7 @@ def capture_worktree(
 ) -> ChangeCapture:
     """Capture staged, unstaged, and untracked changes relative to HEAD.
 
-    Tool-owned reviewledger files are excluded to prevent a review snapshot from
+    Tool-owned verdictledger files are excluded to prevent a review snapshot from
     recursively ingesting earlier review records. Additional resolved storage
     paths can be supplied for custom in-repository mounts.
     """
@@ -424,7 +424,7 @@ def git_blob_descriptor(
     try:
         blob = _git(root, ["rev-parse", "--verify", f"{revision}:{relative}"]).strip()
         object_type = _git(root, ["cat-file", "-t", blob]).strip()
-    except ReviewLedgerGitError:
+    except VerdictLedgerGitError:
         return None
     if object_type != "blob":
         return None
@@ -434,10 +434,10 @@ def git_blob_descriptor(
 def read_git_blob(descriptor: dict[str, str], *, repository: Path) -> bytes:
     """Read exact bytes from the immutable blob named by a descriptor."""
     if descriptor.get("kind") != "git-blob":
-        raise ReviewLedgerGitError("reference descriptor is not a Git blob")
+        raise VerdictLedgerGitError("reference descriptor is not a Git blob")
     blob = descriptor.get("blob")
     if not blob:
-        raise ReviewLedgerGitError("Git blob descriptor has no blob object ID")
+        raise VerdictLedgerGitError("Git blob descriptor has no blob object ID")
     root = find_repository_root(repository)
     try:
         result = subprocess.run(
@@ -446,10 +446,10 @@ def read_git_blob(descriptor: dict[str, str], *, repository: Path) -> bytes:
             capture_output=True,
         )
     except OSError as exc:
-        raise ReviewLedgerGitError(f"unable to execute git: {exc}") from exc
+        raise VerdictLedgerGitError(f"unable to execute git: {exc}") from exc
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
-        raise ReviewLedgerGitError(
+        raise VerdictLedgerGitError(
             f"unable to read Git blob {blob}: {detail or 'git failed'}"
         )
     return result.stdout

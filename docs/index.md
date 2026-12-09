@@ -1,7 +1,7 @@
-# Reviewledger documentation
+# Verdictledger documentation
 
-Reviewledger records reproducible inputs, provenance, assessments, and append-only
-code-review handouts. The reviewer is an agent or human. Reviewledger itself does
+Verdictledger records reproducible inputs, provenance, assessments, and append-only
+code-review handouts. The reviewer is an agent or human. Verdictledger itself does
 not call an LLM, infer findings, or decide severity.
 
 The main workflow is:

@@ -15,8 +15,8 @@ audience: null
 scopes: []
 source_refs: []
 paths:
-  - reviewledger/cli.py
-  - reviewledger/assessments.py
+  - verdictledger/cli.py
+  - verdictledger/assessments.py
 issues: []
 prs: []
 sources: []

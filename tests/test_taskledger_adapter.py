@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from reviewledger.errors import ReviewLedgerError
-from reviewledger.taskledger_adapter import resolve_task_goal
+from verdictledger.errors import VerdictLedgerError
+from verdictledger.taskledger_adapter import resolve_task_goal
 
 
 def _task_payload(*, accepted_version: int | None = 3) -> dict[str, object]:
@@ -67,7 +67,7 @@ def _plan_payload(version: int, status: str) -> dict[str, object]:
                     "mandatory": False,
                 },
             ],
-            "files": ["reviewledger/storage.py"],
+            "files": ["verdictledger/storage.py"],
             "test_commands": ["pytest tests/test_storage.py"],
             "expected_outputs": ["external review data"],
         }
@@ -103,7 +103,7 @@ class FakePlanApi:
 def _install_fake_api(
     monkeypatch: pytest.MonkeyPatch, *, accepted_version: int | None = 3
 ) -> tuple[FakeTaskApi, FakePlanApi]:
-    from reviewledger import taskledger_adapter
+    from verdictledger import taskledger_adapter
 
     task_api = FakeTaskApi(_task_payload(accepted_version=accepted_version))
     plan_api = FakePlanApi()
@@ -143,7 +143,7 @@ def test_task_goal_defaults_to_accepted_plan_and_captures_claims(
     assert goal.task_todos[0].source_plan_id == "plan-0003"
     assert goal.task_todos[1].id == "todo-extra"
     assert goal.task_todos[1].claimed_status == "open"
-    assert goal.files == ("reviewledger/storage.py",)
+    assert goal.files == ("verdictledger/storage.py",)
     assert goal.test_commands == ("pytest tests/test_storage.py",)
     assert goal.expected_outputs == ("external review data",)
 
@@ -171,7 +171,7 @@ def test_task_goal_requires_accepted_plan_unless_overridden(
 ) -> None:
     _task_api, plan_api = _install_fake_api(monkeypatch, accepted_version=None)
 
-    with pytest.raises(ReviewLedgerError, match="has no accepted plan"):
+    with pytest.raises(VerdictLedgerError, match="has no accepted plan"):
         resolve_task_goal(tmp_path, "task-0001")
 
     goal = resolve_task_goal(tmp_path, "task-0001", use_latest_plan=True)
@@ -206,7 +206,7 @@ def test_active_task_reports_actionable_error_when_none_is_set(
     monkeypatch.setattr(task_api, "show_active_task", no_active_task)
 
     with pytest.raises(
-        ReviewLedgerError,
+        VerdictLedgerError,
         match=r"Taskledger has no active task; pass --task <task-ref>",
     ):
         resolve_task_goal(tmp_path, "active")
@@ -225,5 +225,5 @@ def test_task_goal_reports_missing_optional_taskledger_dependency(
 
     monkeypatch.setattr(builtins, "__import__", import_without_taskledger)
 
-    with pytest.raises(ReviewLedgerError, match="Taskledger is not installed"):
+    with pytest.raises(VerdictLedgerError, match="Taskledger is not installed"):
         resolve_task_goal(tmp_path, "task-0001")

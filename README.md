@@ -1,6 +1,6 @@
-# Reviewledger
+# Verdictledger
 
-Reviewledger captures reproducible code-review inputs, provenance, structured
+Verdictledger captures reproducible code-review inputs, provenance, structured
 assessments, and append-only Markdown review records. It does not perform
 review reasoning or call an LLM. A human or agent harness reviews the pinned
 evidence and authors the result.
@@ -8,16 +8,16 @@ evidence and authors the result.
 ## Install
 
 ```bash
-python -m pip install reviewledger
+python -m pip install verdictledger
 ```
 
 For optional Taskledger task and plan resolution:
 
 ```bash
-python -m pip install "reviewledger[taskledger]"
+python -m pip install "verdictledger[taskledger]"
 ```
 
-Reviewledger requires Python 3.10 or later and Git. See the [installation
+Verdictledger requires Python 3.10 or later and Git. See the [installation
 guide](docs/installation.md) for development and skill installation.
 
 ## Quickstart
@@ -26,12 +26,12 @@ Run from the target repository. This example uses a committed range named
 `main...feature/my-change`:
 
 ```bash
-reviewledger init --repo .
-reviewledger baseline template --output /tmp/review-baseline.md
+verdictledger init --repo .
+verdictledger baseline template --output /tmp/review-baseline.md
 # Edit the file to record repository-specific policy.
-reviewledger baseline validate --body-file /tmp/review-baseline.md --json
+verdictledger baseline validate --body-file /tmp/review-baseline.md --json
 TARGET_BASE_SHA="$(git merge-base main feature/my-change)"
-reviewledger baseline create \
+verdictledger baseline create \
   --repo . \
   --request "Record repository review policy." \
   --source-revision "$TARGET_BASE_SHA" \
@@ -43,14 +43,14 @@ Capture a goal-aware context and keep its reference:
 
 ```bash
 CONTEXT_REF="$(
-  reviewledger context create \
+  verdictledger context create \
     --repo . \
     --range 'main...feature/my-change' \
     --goal "Implement the requested behavior without regressions." \
     --json |
     python -c 'import json, sys; print(json.load(sys.stdin)["context_ref"])'
 )"
-reviewledger context show "$CONTEXT_REF" --repo . --json
+verdictledger context show "$CONTEXT_REF" --repo . --json
 ```
 
 Read the pinned baseline, goal, and evidence before reviewing. Prepare a
@@ -58,7 +58,7 @@ reviewer-authored handout at `/tmp/review-handout.md`, then persist it:
 
 ```bash
 REVIEW_REF="$(
-  reviewledger review create \
+  verdictledger review create \
     --repo . \
     --context "$CONTEXT_REF" \
     --verdict request-changes \
@@ -66,7 +66,7 @@ REVIEW_REF="$(
     --json |
     python -c 'import json, sys; print(json.load(sys.stdin)["review_ref"])'
 )"
-reviewledger review show "$REVIEW_REF" --repo . --version 1 --json
+verdictledger review show "$REVIEW_REF" --repo . --version 1 --json
 ```
 
 The result distinguishes canonical `record_path` from the default delivery
@@ -78,7 +78,7 @@ The result distinguishes canonical `record_path` from the default delivery
 Baselines, contexts, review records, assessment sidecars, and worktree
 snapshots live on resolved Ledgercore mounts. Repository-root Markdown files
 and comparison reports are delivery artifacts. Default initialization does
-not create a repository-local Reviewledger data store.
+not create a repository-local Verdictledger data store.
 
 Independent comparisons reuse one pinned context and use separate review
 threads. Optional version-2 assessment and adjudication data support
@@ -91,10 +91,10 @@ silently treated as zero. See [storage](docs/storage.md),
 
 The [full documentation](docs/index.md) covers the workflow, schemas, storage,
 CLI, and comparison limits. The operational agent instructions are in
-[`skills/reviewledger/SKILL.md`](skills/reviewledger/SKILL.md).
+[`skills/verdictledger/SKILL.md`](skills/verdictledger/SKILL.md).
 
 Install development and documentation dependencies with
 `python -m pip install -e ".[dev,docs]"`. Run `pytest -q`, `ruff check .`,
-`mypy reviewledger`, and the warning-clean Sphinx build documented in
-[development](docs/development.md). Reviewledger is an alpha project. See the
+`mypy verdictledger`, and the warning-clean Sphinx build documented in
+[development](docs/development.md). Verdictledger is an alpha project. See the
 canonical [release history](docs/changelog.md).

@@ -9,7 +9,7 @@ No blocking defects were found by the general review.
 - Kind: revision
 - Base: `<base-sha>`
 - Head: `<head-sha>`
-- Baseline: `rv:baseline-0001`
+- Baseline: `vl:baseline-0001`
 
 ## Goal
 

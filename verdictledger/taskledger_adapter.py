@@ -9,8 +9,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from reviewledger.errors import ReviewLedgerError
-from reviewledger.models import GoalContract, GoalCriterion, GoalTaskTodo, GoalTodo
+from verdictledger.errors import VerdictLedgerError
+from verdictledger.models import GoalContract, GoalCriterion, GoalTaskTodo, GoalTodo
 
 
 def _load_taskledger_api() -> tuple[Any, Any]:
@@ -18,16 +18,16 @@ def _load_taskledger_api() -> tuple[Any, Any]:
         tasks = import_module("taskledger.api.tasks")
         plans = import_module("taskledger.api.plans")
     except ImportError as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             "Task integration was requested, but Taskledger is not installed; "
-            "install the optional reviewledger Taskledger integration."
+            "install the optional verdictledger Taskledger integration."
         ) from exc
     return tasks, plans
 
 
 def _mapping(value: object, label: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
-        raise ReviewLedgerError(f"Taskledger returned an invalid {label} payload")
+        raise VerdictLedgerError(f"Taskledger returned an invalid {label} payload")
     return value
 
 
@@ -35,14 +35,14 @@ def _items(value: object, label: str) -> list[Mapping[str, object]]:
     if value is None:
         return []
     if not isinstance(value, list):
-        raise ReviewLedgerError(f"Taskledger returned invalid {label}")
+        raise VerdictLedgerError(f"Taskledger returned invalid {label}")
     return [_mapping(item, label) for item in value]
 
 
 def _required_text(data: Mapping[str, object], key: str, label: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value:
-        raise ReviewLedgerError(f"Taskledger {label} is missing {key}")
+        raise VerdictLedgerError(f"Taskledger {label} is missing {key}")
     return value
 
 
@@ -61,7 +61,7 @@ def _plan_hash(plan: Mapping[str, object], *, allow_unapproved: bool) -> str:
     if approved_hash is not None:
         return approved_hash
     if not allow_unapproved:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             "Taskledger accepted plan is missing approved_plan_hash"
         )
     fields = (
@@ -88,7 +88,7 @@ def _string_tuple(value: object, label: str) -> tuple[str, ...]:
     if value is None:
         return ()
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ReviewLedgerError(f"Taskledger returned invalid {label}")
+        raise VerdictLedgerError(f"Taskledger returned invalid {label}")
     return tuple(value)
 
 
@@ -109,11 +109,11 @@ def resolve_task_goal(
     use_latest_plan: bool = False,
 ) -> GoalContract:
     if plan_version is not None and use_latest_plan:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             "choose only one of --plan-version and --use-latest-plan"
         )
     if plan_version is not None and plan_version < 1:
-        raise ReviewLedgerError("--plan-version must be greater than zero")
+        raise VerdictLedgerError("--plan-version must be greater than zero")
 
     task_api, plan_api = _load_taskledger_api()
     try:
@@ -124,10 +124,10 @@ def resolve_task_goal(
         )
     except Exception as exc:
         if task_ref == "active" and exc.__class__.__name__ == "NoActiveTask":
-            raise ReviewLedgerError(
+            raise VerdictLedgerError(
                 "Taskledger has no active task; pass --task <task-ref>."
             ) from exc
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to load Taskledger task {task_ref!r}: {exc}"
         ) from exc
 
@@ -143,7 +143,7 @@ def resolve_task_goal(
     else:
         selected_version = accepted_version
     if selected_version is None:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"Taskledger task {task_id} has no accepted plan; pass "
             "--plan-version VERSION or --use-latest-plan to override explicitly"
         )
@@ -153,14 +153,14 @@ def resolve_task_goal(
             repository_root, task_id, version=selected_version
         )
     except Exception as exc:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"unable to load Taskledger plan v{selected_version} for {task_id}: {exc}"
         ) from exc
 
     plan = _mapping(_mapping(plan_payload, "plan").get("plan"), "plan")
     actual_version = _version(plan, "plan_version") or _version(plan, "version")
     if actual_version != selected_version:
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"Taskledger returned plan v{actual_version} when "
             f"v{selected_version} was requested"
         )
@@ -169,7 +169,7 @@ def resolve_task_goal(
         and not use_latest_plan
         and plan.get("status") != "accepted"
     ):
-        raise ReviewLedgerError(
+        raise VerdictLedgerError(
             f"Taskledger plan v{selected_version} for {task_id} is not accepted"
         )
     plan_hash = _plan_hash(

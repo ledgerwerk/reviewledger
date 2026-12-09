@@ -45,32 +45,32 @@ def test_skill_and_documentation_are_configured_for_distributions() -> None:
     sdist = targets["sdist"]
 
     assert (
-        wheel_include["skills/reviewledger/SKILL.md"]
-        == "reviewledger/skills/reviewledger/SKILL.md"
+        wheel_include["skills/verdictledger/SKILL.md"]
+        == "verdictledger/skills/verdictledger/SKILL.md"
     )
     assert "/docs" in sdist["include"]
-    assert "/skills/reviewledger/SKILL.md" in sdist["include"]
+    assert "/skills/verdictledger/SKILL.md" in sdist["include"]
     assert "/CHANGELOG.md" not in sdist["include"]
     assert "/docs/_build" in sdist["exclude"]
 
 
 def test_built_wheel_and_sdist_contain_release_files() -> None:
-    artifact_dir_value = os.environ.get("REVIEWLEDGER_DIST_DIR")
+    artifact_dir_value = os.environ.get("VERDICTLEDGER_DIST_DIR")
     if artifact_dir_value is None:
-        pytest.skip("set REVIEWLEDGER_DIST_DIR to inspect built artifacts")
+        pytest.skip("set VERDICTLEDGER_DIST_DIR to inspect built artifacts")
 
     artifact_dir = Path(artifact_dir_value)
-    wheels = list(artifact_dir.glob("reviewledger-*.whl"))
-    sdists = list(artifact_dir.glob("reviewledger-*.tar.gz"))
+    wheels = list(artifact_dir.glob("verdictledger-*.whl"))
+    sdists = list(artifact_dir.glob("verdictledger-*.tar.gz"))
     assert len(wheels) == 1
     assert len(sdists) == 1
 
     with zipfile.ZipFile(wheels[0]) as wheel:
         members = set(wheel.namelist())
-        assert "reviewledger/py.typed" in members
-        assert "reviewledger/cli.py" in members
-        assert "reviewledger/assessments.py" in members
-        assert "reviewledger/skills/reviewledger/SKILL.md" in members
+        assert "verdictledger/py.typed" in members
+        assert "verdictledger/cli.py" in members
+        assert "verdictledger/assessments.py" in members
+        assert "verdictledger/skills/verdictledger/SKILL.md" in members
         metadata_paths = [
             name for name in members if name.endswith(".dist-info/METADATA")
         ]
@@ -80,7 +80,7 @@ def test_built_wheel_and_sdist_contain_release_files() -> None:
         assert len(metadata_paths) == 1
         assert len(license_paths) == 1
         metadata = Parser().parsestr(wheel.read(metadata_paths[0]).decode("utf-8"))
-        assert metadata["Name"] == "reviewledger"
+        assert metadata["Name"] == "verdictledger"
         assert metadata["Version"]
         assert metadata["Version"] in wheels[0].name
         assert "LICENSE" in metadata.get_all("License-File", [])
@@ -97,8 +97,8 @@ def test_built_wheel_and_sdist_contain_release_files() -> None:
             "LICENSE",
             "docs/changelog.md",
             "pyproject.toml",
-            "reviewledger/py.typed",
-            "skills/reviewledger/SKILL.md",
+            "verdictledger/py.typed",
+            "skills/verdictledger/SKILL.md",
             "docs/index.md",
             "docs/comparisons.md",
             "tests/test_packaging_metadata.py",

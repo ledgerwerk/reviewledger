@@ -6,15 +6,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-project = "reviewledger"
+project = "verdictledger"
 copyright = "2026, ledgerwerk"
 author = "ledgerwerk"
 
 try:
-    from reviewledger._version import __version__ as release
+    from verdictledger._version import __version__ as release
 except ImportError:
     try:
-        release = metadata.version("reviewledger")
+        release = metadata.version("verdictledger")
     except metadata.PackageNotFoundError:
         release = "0.0.0+unknown"
 version = ".".join(release.split(".")[:2])
